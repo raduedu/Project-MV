@@ -2653,3 +2653,63 @@ into the game folder.
 **Next steps.** Owner: reinstall the apps, play a Verstappen lap (e.g. Spa, Barcelona) and a few of ours. If
 the error ever returns, the stage and the guards rule out bad lap data - the next suspect would be the
 follower's forces themselves on light, stiff cars (SF70H ~730 kg).
+
+## WP71 — Review of past mistakes; a standard evaluation that runs by itself; exploration breaks the plateau ✅
+
+**Owner (2026-12-10):** "Are there any more tests you would like to do? You can use the laptop for training right
+now. First look at all the data we've gathered so far and at our past mistakes so you don't repeat them."
+
+**Review - mistakes that repeat and the rule against each.**
+
+| Mistake (where) | Rule from now on |
+|---|---|
+| Finished runs left unevaluated: 28 Nov (hours), race_v4 / multi_v8 finished 29 Nov and were not evaluated until today | the plan evaluates every finished job by itself (below) |
+| The tests that judged runs lived in throw-away scripts outside the repository | one battery in the repo: `scripts/eval_suite.py` |
+| Laps counted after leaving the track (WP25) | strict laps only |
+| A run kept training for hours while getting worse (race_v1, WP61) | look at the first validations; stop regressions |
+| `best.pt` chosen by a saturated validation score was the worse checkpoint (WP66, again today twice) | test `best` and `latest` |
+| Validation circuits are also training circuits since WP42 | judge generalisation on never-trained circuits only (Mugello, Laguna Seca, Brands Hatch GP, Nordschleife) |
+| One race is chaotic (WP66) | races from two grids, three circuits |
+| Bigger networks failed three times (WP30, WP44, WP58) | not retried |
+| Exploration noise at its floor since multi_v1 (WP69) | tested here (multi_v8) |
+
+**Built.** `scripts/eval_suite.py`: the standard battery, chosen from the run's own settings, for `best.pt` and
+`latest.pt`, in parallel on the CPU (~1 min solo, ~15 min for a race-bot run): *solo* (full map, strict, 7
+circuits incl. Laguna Seca and Brands Hatch GP; flying laps, their sum, tyre use at the apex, time past the
+peak), *sensors* (120 m, 10 validation circuits + Nordschleife), *Nordschleife* (120 m, 3 laps), *race* (Spa,
+Monza, Brands Hatch GP from 12 m and 20 m grids). Report: `runs/<run>/eval_report.md` and `.json`.
+`scripts/train_plan.py` starts it in the background (CPU only, below-normal priority) whenever a job ends with
+FINISHED - test `test_a_finished_job_is_evaluated_automatically` (a paused job is not evaluated).
+**Checked against known numbers:** multi_v5 solo sum 13:48.373 = 828.37 s and front tyre use 0.67 exactly as in
+WP68/69 (rear 0.84 / 52 % at the limit vs 0.79 / 49 % before: two more circuits now).
+
+**Results.**
+
+| Driver (solo, full map, strict, 7 circuits) | sum of flying laps | apex front / rear | corners at the limit | past the peak |
+|---|---|---|---|---|
+| multi_v5_zigzag/best (base) | 828.4 s | 0.67 / 0.84 | 52 % | 7.1 % |
+| **multi_v8_explore/latest** (+3 h, noise 0.15, floor 0.06) | **819.9 s (-8.5 s, -1.0 %)** | **0.86 / 1.14** | **72 %** | 15.6 % |
+| multi_v8_explore/best | 824.7 s | 0.79 / 1.10 | 71 % | 15.5 % |
+| race_v3_racing/latest | 829.2 s | 0.60 / 1.11 | 56 % | 7.5 % |
+| race_v4_contact/latest | 836.2 s | 0.61 / 1.18 | 54 % | 8.4 % |
+
+* **Exploration was the bottleneck.** multi_v8 is faster on every circuit, including the never-trained ones
+  (Mugello 2:06.59 vs 2:08.19, Laguna Seca 1:36.73 vs 1:37.81, Brands Hatch GP 1:37.87 vs 1:38.93), and drives
+  at the limit again (front tyres 0.86 at the apex, 72 % of corners at the limit - the owner's "on the edge",
+  now with lap time). Given the floor of 0.06 its noise did not sink to it but *rose* by itself, 0.086 -> 0.123.
+  Caveat: 3 more hours of training; but 11 h more without exploration (multi_v7) were not faster (830.1 s).
+* **race_v4 (contact cost per second, D-050) did not work:** slower solo (836.2 vs 829.2 s), Nordschleife lap 2
+  7:51.2 vs 7:49.0, races not better (P3-P4, up to 806 contact steps at Spa vs race_v3's 14-67). race_v3/latest
+  stays the race bot. Sensors: 11/11 for both.
+
+**Problems & resolutions.** I first queued the race-bot exploration run from race_v4/latest - before race_v3 had
+been measured with the same battery. Its report showed race_v3/latest better; the job was stopped after 15 min
+(only its process, multi_v9 untouched), its folder moved to the recycle bin, and it restarted from
+race_v3/latest. Rule: compare candidates with the same battery before choosing a starting point.
+
+**Running (plan, from 10 Dec ~08:00).** Lane 2: `multi_v9_explore` - multi_v8/latest continued 6 h, noise kept
+(0.12, floor 0.06): does it keep improving? Lane 1: `race_v5_explore` - race_v3/latest + exploration (reset 0.15,
+floor 0.06), 6 h: one change only. Both are evaluated automatically when they finish.
+**Next steps.** Check both at their first validations (regressions stop early). If race_v5 still does not pass
+cleanly, the racing reward needs rethinking, not more tuning. If exploration keeps paying, apply it to the F1
+and FS drivers.

@@ -96,6 +96,7 @@ Ctrl+C to leave), `mvctl pause`, `mvctl resume`, `mvctl help`.
 | Race a real F1 lap in equal machinery | `scripts\f1_benchmark.py` (fetch, align, fit the car), then `scripts\f1_benchmark.py --race runs\<run>\best.pt` - private data, never committed (D-038, log WP43) |
 | Show a car the game does not have (e.g. the FS electric car) | it is drawn with a stand-in body from `vehicles/ac_stand_ins.yaml` (FS car -> Tatuus FA1); View in Assetto Corsa then works for its laps on imported circuits |
 | **Race the bot** in the game (you car 0, bot car 1, same car) | `scripts\race_bot.py --policy runs\race_v3_racing\best.pt --track ks_nordschleife__nordschleife --vehicle ks_porsche_911_gt3_rs --start-game --laps 3` (once: run `mv\ac\plugin\install_plugin.ps1`, enable the *MV Race Bot* app; first try `--dry-run`; docs/09) |
+| Evaluate a finished run (the standard battery; the plan does this by itself after every job) | `scripts\eval_suite.py runs\<run>` -> `runs\<run>\eval_report.md` |
 | Race the bot against copies of itself in our simulator | `scripts\race_eval.py --policy runs\<run>\best.pt --tracks spa,monza` |
 | Run the tests | `-m pytest tests -q` |
 | Publish / update the private GitHub repo | `powershell -ExecutionPolicy Bypass -File scripts\publish_github.ps1` |

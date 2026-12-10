@@ -245,6 +245,20 @@ def interrupted(rc: int, new_errors: str) -> bool:
     return "Traceback (most recent call last)" not in new_errors and (code in EXTERNAL_EXITS or rc < 0)
 
 
+def start_evaluation(name: str) -> None:
+    """Run the standard evaluation (scripts/eval_suite.py) of a job that just finished, in the background.
+
+    Why (log WP71): finished runs were left unevaluated twice - for hours on 28 Nov and for 11 days after
+    29 Nov. It runs on the CPU at low priority, so the next job on the GPU is not slowed; the report lands
+    in runs/<name>/eval_report.md (and the control panel can show it)."""
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="")
+    log = open(RUNS / name / "eval_suite.log", "a")
+    flags = 0x08000000 | 0x00004000          # no window, below-normal priority
+    subprocess.Popen([sys.executable, "-u", str(ROOT / "scripts" / "eval_suite.py"), str(RUNS / name)],
+                     cwd=ROOT, stdout=log, stderr=log, env=env, creationflags=flags)
+    say(f"evaluating {name} in the background -> runs/{name}/eval_report.md")
+
+
 def run_lane(k: int) -> None:
     while True:
         if PAUSE_FLAG.exists():
@@ -271,6 +285,8 @@ def run_lane(k: int) -> None:
         if rc == EXIT_PAUSED:
             say(f"lane {k + 1}: {name} paused")
             return
+        if rc == 0 and (RUNS / name / "FINISHED").is_file():
+            start_evaluation(name)
         if rc != 0:
             if PAUSE_FLAG.exists():           # stopped by "pause"
                 say(f"lane {k + 1}: {name} stopped for pause (exit {rc})")

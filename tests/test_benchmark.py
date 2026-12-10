@@ -114,3 +114,40 @@ def test_plan_tells_an_outside_stop_from_a_failure():
     assert not interrupted(1, "Traceback (most recent call last):\n  ...\nValueError: x\n")
     assert not interrupted(0x40010004, "Traceback (most recent call last):\n")   # it did crash first
     assert not interrupted(1, "")                            # plain error exit: not an outside stop
+
+
+def test_a_finished_job_is_evaluated_automatically(tmp_path, monkeypatch):
+    """WP71: when a training job ends cleanly with FINISHED, the plan starts scripts/eval_suite.py for it
+    (CPU only, so the next GPU job is not slowed); a paused or failed job is not evaluated."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import train_plan as tp
+    monkeypatch.setattr(tp, "RUNS", tmp_path)
+    monkeypatch.setattr(tp, "PAUSE_FLAG", tmp_path / "PAUSE")
+    monkeypatch.setattr(tp, "say", lambda msg: None)
+    monkeypatch.setattr(tp, "training_processes", lambda name=None, max_age_s=0.0: [])
+    jobs = [{"name": "done_job", "args": []}, {"name": "paused_job", "args": []}]
+    monkeypatch.setattr(tp, "_next_job", lambda k: jobs.pop(0) if jobs else None)
+    monkeypatch.setattr(tp, "job_state", lambda job: "pending")
+    launched = []
+
+    class FakePopen:
+        def __init__(self, cmd, **kw):
+            launched.append((cmd, kw.get("env", {})))
+
+    def fake_run(cmd, **kw):
+        name = cmd[cmd.index("--name") + 1]
+        (tmp_path / name).mkdir(exist_ok=True)
+        if name == "done_job":
+            (tmp_path / name / "FINISHED").write_text("done")
+            return type("R", (), {"returncode": 0})()
+        return type("R", (), {"returncode": tp.EXIT_PAUSED})()
+
+    monkeypatch.setattr(tp.subprocess, "run", fake_run)
+    monkeypatch.setattr(tp.subprocess, "Popen", FakePopen)
+    tp.run_lane(0)
+    assert len(launched) == 1
+    cmd, env = launched[0]
+    assert cmd[-2].endswith("eval_suite.py") and cmd[-1].endswith("done_job")
+    assert env.get("CUDA_VISIBLE_DEVICES") == ""
