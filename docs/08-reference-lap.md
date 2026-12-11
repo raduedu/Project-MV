@@ -41,6 +41,80 @@ ref.save("runs/reference/x.npz"); ReferenceLap.load("runs/reference/x.npz")
 
 ---
 
+## 0. Formula sheet: the whole method on one page
+
+The sections below explain each step in detail; this is the summary. Formulas 3-6 are the
+simplified textbook form, given to show the idea. The code works per wheel, with load transfer,
+and takes the grip limit from the tyre model instead of a constant μ.
+
+**Symbols**
+
+| Symbol | Meaning | Unit |
+|---|---|---|
+| s | distance along the track's centre line | m |
+| n(s) | lateral offset from the centre line (+ = left) | m |
+| w(s) | track width | m |
+| κ(s) | curvature of the driven line = 1 / corner radius | 1/m |
+| v(s) | speed | m/s |
+| a_x, a_y | longitudinal / lateral acceleration | m/s² |
+| m, g | car mass; gravitational acceleration (9.81) | kg; m/s² |
+| μ | tyre-road friction coefficient | – |
+| ρ, A, C_L, C_D | air density, frontal area, downforce and drag coefficients | kg/m³, m², – |
+| P | maximum power | W |
+| L | wheelbase | m |
+| δ | road-wheel steering angle | rad |
+
+**The problem and its solution, in calculation order**
+
+| # | Formula | What it says |
+|---|---|---|
+| 1 | **T = ∮ ds / v(s)** | Lap time: the quantity we minimise. |
+| 2 | −w/2 + margin ≤ n(s) ≤ w/2 − margin | The car stays on the track. |
+| 3 | F_z = m·g + ½·ρ·C_L·A·v² | Total load on the tyres: weight plus downforce, which grows with v². |
+| 4 | F_drag = ½·ρ·C_D·A·v² | Air resistance. |
+| 5 | **(a_x / a_x,max)² + (a_y / a_y,max)² ≤ 1**, with a_max ≈ μ·F_z / m | Friction ellipse: a tyre cannot give full braking and full cornering at once. Built for every speed, this is the **g-g-v envelope** (section 1). |
+| 6 | a_x,engine ≤ (P/v − F_drag) / m | At high speed, acceleration is limited by power, not grip. |
+| 7 | **min ∫ κ(s)² ds**, subject to (2) | Minimum-curvature line: a quadratic program (section 2a). |
+| 8 | a_y = v²·κ → **v_corner = √(a_y,max / \|κ\|)** | Top speed in a corner: smaller curvature means higher speed. |
+| 9 | **v²ᵢ₊₁ = v²ᵢ + 2·a_x,max·Δs** | Forward pass: how much the car can accelerate from point i to i+1. a_x,max is what is left of the ellipse (5) after the lateral part (section 3). |
+| 10 | **v²ᵢ = v²ᵢ₊₁ + 2·a_x,brake·Δs** | Backward pass: the same, from the end towards the start, with maximum braking. Finds the latest braking point. |
+| 11 | v(s) = min(v_corner, v_forward, v_backward) | The final speed profile. |
+| 12 | T ≈ Σ Δsᵢ / vᵢ | Lap time, discretised in small steps Δs. |
+| 13 | change n(s) iteratively and keep each change that lowers T from (12) | Refinement from minimum curvature to minimum time (section 2b). |
+
+**Following the line with a classical controller** (tracking, used as a comparison for the learned driver)
+
+| Formula | What it says |
+|---|---|
+| δ = L·κ_ref + k_ψ·e_ψ + k_n·e_n | Steering: feed-forward from the line's curvature, plus corrections on the heading error e_ψ (rad) and the lateral offset e_n (m). |
+| pedal = f(v_ref) + k_v·(v_ref − v) | Throttle and brake: feed-forward from the target speed, plus a correction on the speed error. |
+
+k_ψ, k_n and k_v are gains that have to be tuned.
+
+**How the learned driver is graded against the reference**
+
+| Formula | What it says |
+|---|---|
+| gap = (T_driver − T_ref) / T_ref | How much slower than the reference lap the driver is. |
+| σ = combined slip / peak slip | How much of a tyre's grip is in use (1 = at the limit). |
+
+**Why it is "ideal" only for the model.** The method is *quasi-steady*: at every point the car is
+assumed to be in equilibrium. Transients (roll and pitch, the distance a tyre needs to build up
+force, controlled slides) are ignored, and grip and car parameters are assumed exactly known. So
+the reference is optimistic in some places (quick direction changes) and cautious in others. It
+is an approximate upper bound, not the truth (section 4).
+
+**Further reading.** The same family of methods appears in: Heilmeier et al., "Minimum curvature
+trajectory planning and control for an autonomous race car", *Vehicle System Dynamics* (2020);
+Christ et al., "Time-optimal trajectory planning for a race car considering variable tyre-road
+friction coefficients", *Vehicle System Dynamics* (2021); Kapania, Subosits & Gerdes, "A
+sequential two-step algorithm for fast generation of vehicle racing trajectories", *ASME J.
+Dynamic Systems* (2016); Brayshaw & Harrison, quasi-steady-state lap simulation, *Proc. IMechE
+Part D* (2005); Velenis & Tsiotras, minimum-time travel with acceleration limits, *J. Optimization
+Theory and Applications* (2008); Milliken & Milliken, *Race Car Vehicle Dynamics* (SAE, 1995).
+
+---
+
 ## 1. The g-g-v diagram: what the car can do
 
 Sit in a car with an accelerometer. Braking pushes the needle one way,
