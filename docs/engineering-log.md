@@ -2713,3 +2713,46 @@ floor 0.06), 6 h: one change only. Both are evaluated automatically when they fi
 **Next steps.** Check both at their first validations (regressions stop early). If race_v5 still does not pass
 cleanly, the racing reward needs rethinking, not more tuning. If exploration keeps paying, apply it to the F1
 and FS drivers.
+
+## WP72 — Exploration, second round: the solo driver overstepped, the race bot got faster but less reliable ✅ (measured)
+
+**Objective.** Judge the two runs queued in WP71 (both 6 h, from 10 Dec ~08:00) with the standard battery.
+
+**Approach.** Nothing by hand: the plan runner evaluated both jobs by itself when they ended (first real use of
+the WP71 automatic evaluation - reports 2 min and 10 min after the jobs finished, `runs/<run>/eval_report.md`).
+
+**Verification (measured, strict laps, GT3 RS).**
+
+| Driver | 7-circuit sum | apex front / rear | corners at the limit | past the peak | sensors 120 m | Nordschleife, 120 m, 3 laps |
+|---|---|---|---|---|---|---|
+| multi_v8_explore/latest (parent) | 819.9 s | 0.86 / 1.14 | 72 % | 15.6 % | - | - |
+| multi_v9_explore/latest (+6 h, noise floor 0.06) | 826.9 s (+7.0 s) | 0.97 / 1.15 | 89 % | 22.4 % | - | - |
+| multi_v9_explore/best | off at Monza (6/7) | 1.02 / 1.14 | 86 % | 22.0 % | - | - |
+| race_v3_racing/latest (parent) | 829.2 s | 0.60 / 1.11 | 56 % | 7.5 % | **11/11** | 8:22.7 / 7:49.0 / 7:49.1 |
+| race_v5_explore/latest (+6 h, reset 0.15, floor 0.06) | **821.7 s (-7.5 s)** | 0.85 / 1.23 | 91 % | 16.3 % | 8/11 (off at Monza 2166 m, Spa 9456 m, Nordschleife 24461 m) | 7:59.9, then off |
+| race_v5_explore/best (saved ~09:26) | 827.9 s | 0.70 / 1.00 | 57 % | 10.2 % | 10/11 (off at Monza 952 m) | **8:11.9 / 7:45.4 / 7:45.3** |
+
+Races (latest, 4 cars, starting last): race_v5 P3 / P4 / P3 / **P1** / P3 / P3, test-car contact steps 5, 0, 0,
+25, 10, 74, rivals' DNFs 1 and 2 at Monza; race_v3 P3 / P3 / P2 / P3 / P2 / P3, contact steps 67, 0, 24, 65, 14,
+67, no DNFs. Training: the exploration noise rose by itself in both runs, 0.12 -> 0.22 (multi_v9) and 0.15 ->
+0.22 (race_v5); multi_v9 ended at 8.9 crashes/100 km in training; race_v5's validation completion swung between
+31 % and 100 % (race_v3: steadier).
+
+* **The solo driver overstepped and did not come back.** Six more hours with the exploration floor pushed the
+  tyres further past the peak (22 % of the time, 89 % of corners "at the limit") and cost 7 s. More time at the
+  limit is not more speed: lap time and completion are the measures, the tyre numbers only explain them.
+  multi_v8_explore/latest stays the best solo driver.
+* **The race bot got faster but less reliable.** Exploration took 7.5 s off the solo sum (almost multi_v8's
+  pace) and 3.6 s off a Nordschleife lap (best.pt), with fewer contact steps in 4 of 6 races - but latest leaves
+  the circuit on 3 of 11 sensor runs where race_v3 left on none. Neither checkpoint beats race_v3/latest on
+  everything; race_v3/latest stays the race bot in the game until one does.
+* **Common thread:** exploration finds speed and costs consistency, and given room the noise grows by itself.
+  Faster-but-less-reliable is exactly the wrong trade for a real car with no spare (WP73).
+
+**Problems & resolutions.** None in the tooling. In reading: "corners at the limit" rose in both runs while lap
+time got worse in one - not a goal on its own (noted for the eval report reader).
+
+**Next steps.** The GPU lanes are idle since 14:33. The next training waits for the FS readiness audit (WP73)
+and the reference-line experiment (WP74), both started 10 Dec ~21:00. Candidate afterwards: *explore, then
+consolidate* - multi_v8/latest with the floor removed so the noise can settle (one variable).
+
