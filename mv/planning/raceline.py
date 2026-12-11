@@ -50,7 +50,7 @@ from scipy.interpolate import CubicSpline
 from scipy.sparse.linalg import splu
 
 from mv.planning.ggv import GGV
-from mv.planning.speed_profile import lap_times, solve_speed_profile
+from mv.planning.speed_profile import braking_limited, lap_times, open_segment_times, solve_speed_profile
 from mv.track.track import Track
 
 INSIDE_FRAC = 0.7      # share of the centre-line radius the line may use on the inside of a corner
@@ -319,21 +319,91 @@ def _coarse_lap(grid: CoarseGrid, alpha: np.ndarray, ggv: GGV) -> np.ndarray:
     return lap_times(kappa, ds, ggv)
 
 
-def _time_sensitivity(kappa: np.ndarray, ds: np.ndarray, ggv: GGV, chunk: int = 2048) -> tuple[np.ndarray, np.ndarray, float]:
+def _influence_windows(brk: np.ndarray, ds: np.ndarray, margin_m: float) -> tuple[np.ndarray, np.ndarray]:
+    """Stretch of track that a small change at each point can affect: corner to corner.
+
+    Making the path a little tighter at point i lowers the speed the car can
+    carry there.  The speed profile only changes around it:
+
+    * **backwards** through the braking zone that leads to i (the car must
+      brake a little earlier) - until the new braking curve meets the
+      acceleration curve of the straight before, a few metres into it;
+    * **forwards** through the acceleration zone after i (the car leaves
+      slower, and on a power-limited straight that persists all the way
+      down it) - until the slower acceleration curve meets the braking curve
+      of the NEXT corner, a few metres into that braking zone.
+
+    So each point gets a window from ``margin_m`` metres of acceleration zone
+    before it to ``margin_m`` metres of braking zone after it (``brk`` from
+    ``speed_profile.braking_limited``).  A 3 % tighter path moves the meeting
+    points by well under 10 m even at 300 km/h, so 50 m is a generous margin;
+    the tests check the result against the full-lap computation.
+
+    Returns (start, end) as station indices on three laps laid end to end
+    (point i of the middle lap is ``k + i``), so windows may run over the
+    start/finish line.  A window that would cover a whole lap or more (no
+    braking at all, e.g. a flat-out oval) has ``end - start + 1 >= k``.
+    """
+    k = len(brk)
+    a_len = np.tile(np.where(brk, 0.0, ds), 3)
+    b_len = np.tile(np.where(brk, ds, 0.0), 3)
+    cum_a = np.concatenate([[0.0], np.cumsum(a_len)])        # cum[j] = sum over stations < j
+    cum_b = np.concatenate([[0.0], np.cumsum(b_len)])
+    i = np.arange(k) + k
+    start = np.searchsorted(cum_a, cum_a[i] - margin_m, side="right") - 1
+    end = np.searchsorted(cum_b, cum_b[i + 1] + margin_m, side="left") - 1
+    return np.maximum(start, 0), np.minimum(end, 3 * k - 1)
+
+
+def _time_sensitivity(kappa: np.ndarray, ds: np.ndarray, ggv: GGV, chunk: int = 2048, local: bool = True,
+                      margin_m: float = 50.0, cells: int = 4_000_000) -> tuple[np.ndarray, np.ndarray, float]:
     """How much lap time each point's curvature costs: ``dT / d|kappa_i|`` (s per 1/m).
 
     Finite differences on the real speed-profile solver: make the path a
-    little tighter at ONE point, recompute the lap, note the change.  All K
-    perturbed laps are solved in one batch.  Returns the sensitivities, the
-    unperturbed speed profile and lap time.
+    little tighter at ONE point, recompute, note the change in time.
+
+    ``local=True`` (default, WP75): only the stretch that the change can
+    affect is recomputed - from the acceleration zone before the point's
+    corner to the braking zone of the next corner
+    (:func:`_influence_windows`), with the speeds at both ends taken from the
+    unperturbed lap.  Same answer as re-solving the whole lap, but the work
+    grows with (points x corner length) instead of (points x lap length):
+    5-10 times less on a GP circuit, more on long tracks.
+    ``local=False`` re-solves the whole lap for every point (the original
+    method, kept as the check).  Returns the sensitivities, the unperturbed
+    speed profile and lap time.
     """
     k = len(kappa)
     kap = np.abs(kappa)
+    ds = np.broadcast_to(np.asarray(ds, float), kap.shape)
     delta = 0.03 * kap + 3e-5
     base = solve_speed_profile(kappa, ds, ggv, order=1)     # first order is plenty for a slope and twice as fast
     sens = np.empty(k)
-    for start in range(0, k, chunk):
-        rows = np.arange(start, min(start + chunk, k))
+    full_rows = np.arange(k)
+    if local:
+        start, end = _influence_windows(braking_limited(base.v, kappa, ds, ggv), ds, margin_m)
+        length = end - start + 1
+        if length.mean() > 0.6 * k:                 # short track, few braking zones: windows save nothing
+            length = np.full(k, k)
+        full_rows = np.nonzero(length >= k)[0]
+        todo = np.nonzero(length < k)[0]
+        todo = todo[np.argsort(length[todo], kind="stable")]     # similar lengths together: little padding
+        dt = 2.0 * ds / (base.v + np.roll(base.v, -1))
+        cum_dt = np.concatenate([[0.0], np.cumsum(np.tile(dt, 3))])
+        pos = 0
+        while pos < len(todo):
+            widest = int(length[todo[min(pos + chunk, len(todo)) - 1]])   # rows are sorted by length
+            n_rows = max(1, min(len(todo) - pos, chunk, cells // widest))
+            rows = todo[pos:pos + n_rows]
+            pos += n_rows
+            width = int(length[rows].max())
+            idx = (start[rows, None] + np.arange(width)[None, :]) % k
+            kap_w = kap[idx]
+            kap_w[np.arange(len(rows)), k + rows - start[rows]] += delta[rows]
+            t = open_segment_times(kap_w, ds[idx], length[rows], base.v[start[rows] % k], base.v[end[rows] % k], ggv)
+            sens[rows] = (t - (cum_dt[end[rows]] - cum_dt[start[rows]])) / delta[rows]
+    for begin in range(0, len(full_rows), chunk):
+        rows = full_rows[begin:begin + chunk]
         batch = np.repeat(kap[None, :], len(rows), axis=0)
         batch[np.arange(len(rows)), rows] += delta[rows]
         sens[rows] = (lap_times(batch, np.broadcast_to(ds, batch.shape), ggv, order=1) - base.lap_time) / delta[rows]

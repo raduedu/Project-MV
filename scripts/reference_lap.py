@@ -32,6 +32,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from mv.planning.corners import corner_table, format_corner_table  # noqa: E402
 from mv.planning.ggv import build_ggv  # noqa: E402
 from mv.planning.reference import ReferenceLap, reference_lines  # noqa: E402
 from mv.track.generator import random_track  # noqa: E402
@@ -117,6 +118,7 @@ def main() -> None:
     ap.add_argument("--no-min-time", action="store_true", help="stop after the minimum-curvature line")
     ap.add_argument("--out", type=Path, default=ROOT / "runs" / "reference")
     ap.add_argument("--no-plot", action="store_true")
+    ap.add_argument("--no-corners", action="store_true", help="do not print the corner-by-corner table")
     args = ap.parse_args()
 
     vp = load_vehicle(find_vehicle(args.vehicle))
@@ -148,6 +150,14 @@ def main() -> None:
         print(f"  battery: {ref.meta['battery_used_kwh']:.2f} kWh net of {ref.meta['battery_usable_kwh']:.2f} kWh usable"
               + ("" if ref.meta["battery_lasts_the_lap"] else "  -> NOT enough for a full lap: the reference is optimistic"))
 
+    # corner by corner (braking point to braking point): where the time is, and where the line wins it
+    other = "min_curvature" if best != "min_curvature" else ("centre" if "centre" in laps else None)
+    rows = corner_table(ref, laps[other] if other else None)
+    if not args.no_corners:
+        print(f"  corner by corner, {LABEL[best]} line" + (f" (gain = time saved against the {LABEL[other]} line)"
+                                                           if other else "") + ":")
+        print(format_corner_table(rows, "min-curv." if other == "min_curvature" else "centre"))
+    ref.meta["corners"] = rows
     ref.meta["lap_times"] = {name: lap.lap_time for name, lap in laps.items()}
     stem = f"{vp.name}__{track.name}"
     ref.save(args.out / f"{stem}.npz")

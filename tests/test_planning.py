@@ -24,7 +24,8 @@ sys.path.insert(0, str(ROOT))
 from mv.planning import raceline as rl  # noqa: E402
 from mv.planning.ggv import QuasiSteadyCar, build_ggv  # noqa: E402
 from mv.planning.reference import ReferenceLap, default_margin, reference_lap, reference_lines  # noqa: E402
-from mv.planning.speed_profile import ShiftModel, solve_speed_profile  # noqa: E402
+from mv.planning.corners import corner_table, split_corners  # noqa: E402
+from mv.planning.speed_profile import ShiftModel, braking_limited, open_segment_times, solve_speed_profile  # noqa: E402
 from mv.sim.vehicle_sim import VehicleSim  # noqa: E402
 from mv.track.generator import random_track  # noqa: E402
 from mv.track.track import Track  # noqa: E402
@@ -294,3 +295,59 @@ def test_reference_lap_min_time_roundtrip(vp, ggv, tmp_path):
     assert np.allclose(back.speed, ref.speed) and np.allclose(back.n, ref.n)
     assert back.meta["method"] == ref.meta["method"]
     assert float(np.load(tmp_path / "ref.npz")["lap_time"]) == pytest.approx(ref.lap_time)   # what evaluate.py reads
+
+
+# --------------------------------------------------------------------------
+# corner by corner (WP75)
+# --------------------------------------------------------------------------
+def test_corner_windows_give_the_full_lap_answer(vp, ggv):
+    """The minimum-time line judges each point on its own corner (braking zone before it to the next
+    braking zone). That must give the same sensitivities as re-solving the whole lap."""
+    track = random_track(2, "mixed")
+    grid = rl.make_grid(track, default_margin(vp), 3.0)
+    alpha, _ = rl.min_curvature_offsets(grid)
+    kappa, ds = rl.discrete_curvature(grid.p + grid.nrm * alpha[:, None])
+    k = grid.k
+    base = solve_speed_profile(kappa, ds, ggv, order=1)
+    start, end = rl._influence_windows(braking_limited(base.v, kappa, ds, ggv), ds, 50.0)
+    length = end - start + 1
+    assert np.all(start <= np.arange(k) + k) and np.all(end >= np.arange(k) + k)
+    assert np.mean(length < k) > 0.9 and length.mean() < 0.6 * k          # the windows really are local
+    # unperturbed, the open-stretch solver reproduces the full lap's time over every window
+    rows = np.nonzero(length < k)[0][::5]
+    idx = (start[rows, None] + np.arange(int(length[rows].max()))[None, :]) % k
+    t = open_segment_times(np.abs(kappa)[idx], ds[idx], length[rows], base.v[start[rows] % k],
+                           base.v[end[rows] % k], ggv)
+    dt = 2.0 * ds / (base.v + np.roll(base.v, -1))
+    cum = np.concatenate([[0.0], np.cumsum(np.tile(dt, 3))])
+    assert np.abs(t - (cum[end[rows]] - cum[start[rows]])).max() < 1e-9
+    s_local = rl._time_sensitivity(kappa, ds, ggv, local=True)[0]
+    s_full = rl._time_sensitivity(kappa, ds, ggv, local=False)[0]
+    assert np.abs(s_local - s_full).max() < 1e-6 * np.abs(s_full).max()
+
+
+def test_split_corners_wraps_and_merges():
+    m = 200
+    ax = np.zeros(m)
+    ax[190:] = ax[:10] = -8.0              # a braking zone across the start line
+    ax[60:75] = ax[82:95] = -8.0           # two zones 7 m apart: one corner (driver eased off the brake)
+    ax[120:124] = -8.0                     # 4 m of braking: too short to count
+    speed = 60.0 - np.abs(np.sin(np.arange(m) / m * 4 * np.pi)) * 20.0
+    corners = split_corners(speed, ax, ds=1.0)
+    assert [c.start for c in corners] == [60, 190]
+    assert corners[0].end == 190 and corners[1].end == 60
+    for c in corners:
+        idx = (c.start + np.arange((c.end - c.start) % m)) % m
+        assert speed[c.apex] == speed[idx].min()
+
+
+def test_corner_table_adds_up_to_the_lap(vp, ggv):
+    track = random_track(1, "mixed")
+    laps = reference_lines(track, vp, ("centre", "min_curvature"), ggv=ggv)
+    lap, centre = laps["min_curvature"], laps["centre"]
+    rows = corner_table(lap, centre)
+    assert len(rows) >= 2
+    assert sum(r["length_m"] for r in rows) == pytest.approx(track.length, abs=0.1 * len(rows))
+    assert sum(r["time_s"] for r in rows) == pytest.approx(lap.lap_time, abs=1e-3 * len(rows))
+    assert sum(r["delta_s"] for r in rows) == pytest.approx(centre.lap_time - lap.lap_time, abs=1e-3 * len(rows))
+    assert all(r["apex_kmh"] <= min(r["entry_kmh"], r["top_kmh"]) for r in rows)

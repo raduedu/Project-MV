@@ -58,6 +58,10 @@ topic. Where a term has a symbol in the code it is given in `code font`.
 | g-g-v diagram | For each speed, the envelope of combined longitudinal and lateral acceleration the car can reach. The car's whole performance in one picture. |
 | Racing line | The path through corners that minimises lap time; generally uses all the width to straighten the corner. |
 | Apex | The point of a corner where the line comes closest to the inside edge. |
+| Minimum-curvature line | The line that bends as little as possible over the whole lap: outside–inside–outside, using all the width. It is **not** the shortest (inside) line, which hugs the inside edge and bends more. |
+| Braking point | Where the car starts braking for a corner, i.e. where the speed trace stops rising and starts falling. |
+| Corner (in the corner table) | One piece of a lap from a braking point to the next: braking zone, apex, acceleration and the straight after it. The straight is counted with the corner before it because the exit speed decides how fast the car goes down it (WP75, `mv/planning/corners.py`). |
+| Influence window | The stretch of track a small change of the line at one point can affect: from the acceleration zone just before that point's braking zone to the braking zone of the next corner. The line optimiser re-solves only this stretch per point (WP75). |
 | Power unit | In this project: one engine or one electric motor. |
 | SoC | State of charge of the battery, 0–1. |
 | Regeneration | Electric motors braking the car and charging the battery. |

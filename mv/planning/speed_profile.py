@@ -47,7 +47,8 @@ import numpy as np
 
 from mv.planning.ggv import GGV
 
-__all__ = ["SpeedProfile", "ShiftModel", "solve_speed_profile", "lap_times"]
+__all__ = ["SpeedProfile", "ShiftModel", "solve_speed_profile", "lap_times", "open_segment_times",
+           "braking_limited"]
 
 _V_FLOOR = 1.0     # m/s; keeps divisions finite on absurdly tight paths
 _DOWNSHIFT = 0.93  # the simulator changes down at 93 % of the up-shift speed
@@ -210,6 +211,80 @@ def _sweeps(kap: np.ndarray, ds: np.ndarray, ggv: GGV, order: int, shift: ShiftM
         if step >= m and done.all():
             break
     return vf, v_lim, shifts
+
+
+def open_segment_times(kap: np.ndarray, ds: np.ndarray, length: np.ndarray, v_start: np.ndarray,
+                       v_end: np.ndarray, ggv: GGV, order: int = 1) -> np.ndarray:
+    """Time to drive a batch of OPEN stretches of track whose end speeds are known.
+
+    The closed-lap solver above has to go round the whole lap, because on a
+    closed track every point can influence every other one.  A stretch that
+    starts on an acceleration zone and ends inside a braking zone is
+    different: if the speed at both ends is known (taken from a full-lap
+    solution), the same two sweeps inside the stretch reproduce the full-lap
+    speeds there exactly - braking backwards from the known end speed,
+    accelerating forwards from the known start speed.  That is what lets the
+    line optimiser judge a change in one corner by re-solving only that
+    corner and its neighbourhood (see ``raceline._influence_windows``).
+
+    ``kap`` (R, L) is |curvature| (1/m) and ``ds`` (R, L) the distance to the
+    next station (m); row r uses its first ``length[r]`` stations, the rest is
+    padding.  ``v_start``/``v_end`` (R,) are the speeds at the first and last
+    used station (m/s).  Up-shift losses are not modelled (as in the
+    line optimiser's sensitivity, which only needs slopes).  Returns (R,)
+    times in seconds.
+    """
+    n_rows, n_cols = kap.shape
+    last = length - 1
+    v_lim = np.maximum(ggv.corner_speed(kap), _V_FLOOR)
+    brake, accel = _make_lookup(ggv, ggv.ax_min), _make_lookup(ggv, ggv.ax_max)
+    floor2 = _V_FLOOR ** 2
+    cols = np.arange(n_cols)[None, :]
+    rows = np.arange(n_rows)
+    # backward sweep, starting at each row's own last station
+    vb = np.where(cols >= last[:, None], v_end[:, None], v_lim)
+    for c in range(n_cols - 2, -1, -1):
+        active = c < last
+        if not active.any():
+            continue
+        v_next, d = vb[:, c + 1], ds[:, c]
+        a = brake(v_next, kap[:, c + 1])
+        v2 = v_next * v_next - 2.0 * a * d
+        if order == 2:
+            v_pred = np.minimum(np.sqrt(np.maximum(v2, floor2)), v_lim[:, c])
+            v2 = v_next * v_next - (a + brake(v_pred, kap[:, c])) * d
+        vb[:, c] = np.where(active, np.minimum(np.sqrt(np.maximum(v2, floor2)), v_lim[:, c]), vb[:, c])
+    vb[rows, last] = v_end
+    # forward sweep from each row's start speed
+    vf = vb.copy()
+    vf[:, 0] = np.minimum(v_start, vb[:, 0])
+    for c in range(n_cols - 1):
+        v_here, d = vf[:, c], ds[:, c]
+        a = accel(v_here, kap[:, c])
+        v2 = v_here * v_here + 2.0 * a * d
+        if order == 2:
+            v_pred = np.minimum(np.sqrt(np.maximum(v2, floor2)), vb[:, c + 1])
+            a = 0.5 * (a + accel(v_pred, kap[:, c + 1]))
+            v2 = v_here * v_here + 2.0 * a * d
+        vf[:, c + 1] = np.minimum(np.sqrt(np.maximum(v2, floor2)), vb[:, c + 1])
+    used = cols[:, :-1] < last[:, None]
+    dt = np.where(used, 2.0 * ds[:, :-1] / (vf[:, :-1] + vf[:, 1:]), 0.0)
+    return dt.sum(1)
+
+
+def braking_limited(v: np.ndarray, kappa: np.ndarray, ds: np.ndarray, ggv: GGV) -> np.ndarray:
+    """Which stations of a solved closed lap are held back by braking or by the corner itself.
+
+    ``True`` at station j means: accelerating flat out from station j-1 would
+    arrive faster than ``v[j]``, so the speed there is set by what comes
+    later (a braking zone) or by the corner limit.  ``False`` means the car
+    is accelerating as hard as it can (an acceleration zone).  ``v`` must come
+    from a first-order solve (``order=1``) of the same path.
+    """
+    accel = _make_lookup(ggv, ggv.ax_max)
+    kap, ds = np.abs(np.asarray(kappa, float)), np.broadcast_to(np.asarray(ds, float), v.shape)
+    reach = np.sqrt(np.maximum(v * v + 2.0 * accel(v, kap) * ds, _V_FLOOR ** 2))     # arrival speed at j+1
+    return v < np.roll(reach, 1) * (1.0 - 1e-12) - 1e-12
 
 
 def _as_batch(kappa, ds) -> tuple[np.ndarray, np.ndarray, bool]:

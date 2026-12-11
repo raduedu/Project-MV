@@ -637,3 +637,18 @@ supersedes it — do not edit history.*
 * **Why.** One place decides what is playable, so new data sources (other drivers, other sims, telemetry)
   need no viewer change; laps that are already safe stay bit-identical (the viewer must stay accurate);
   the Lua guard is independent of the Python stage, so neither alone has to be perfect.
+
+### D-052 — The racing line is optimised for the whole lap; corners are the unit of computation and analysis
+
+* **Context.** Owner asked for the ideal line to be worked out corner by corner (corner to corner, or ±500 m
+  around each corner), expecting it to be faster and better (WP75).
+* **Decision.** (1) The minimum-time step measures each point's effect only on its own window - from the
+  acceleration zone before its braking zone to the next corner's braking zone - instead of the whole lap.
+  (2) A corner-by-corner table (braking point to braking point) is printed and saved with every reference.
+  (3) The line itself is NOT chosen per corner.
+* **Why.** (1) gives the same answer as before (difference 4e-11) at 1.4-3.7x less compute on the whole
+  reference. (3) was measured: per-corner steps and per-corner choice among four refined starting lines were
+  slower on 4 of 5 and 5 of 5 circuits, because joining pieces of different lines creates kinks and the
+  whole-lap method is already converged. Windows use the speed profile's own braking/acceleration zones
+  rather than a fixed ±500 m because the effect of a slower exit lasts to the next braking point, which can
+  be more than 1 km away (Monza, the Nordschleife).

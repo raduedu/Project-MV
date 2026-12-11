@@ -34,7 +34,7 @@ driver's gap to it. In Python:
 
 ```python
 from mv.planning.reference import reference_lap, ReferenceLap
-ref = reference_lap(track, vp)          # 5 s envelope + 2-30 s per track; pass ggv=build_ggv(vp) to reuse the envelope
+ref = reference_lap(track, vp)          # 3-5 s envelope + 5-12 s per GP circuit (31 s Nordschleife); pass ggv=build_ggv(vp) to reuse the envelope
 ref.lap_time, ref.n, ref.speed          # arrays are indexed like the Track's stations
 ref.save("runs/reference/x.npz"); ReferenceLap.load("runs/reference/x.npz")
 ```
@@ -298,6 +298,24 @@ solved in one batch), and then minimise
        at point i / curvature_i)            at the current speeds)
 ```
 
+**Corner windows (WP75).** Measuring the sensitivity of one point does not need
+the whole lap. Making the path tighter at point i only changes the speeds
+backwards through the braking zone that leads to i (the car brakes slightly
+earlier) and forwards through the acceleration zone after it, up to the braking
+zone of the *next* corner (the car leaves slower, and on a power-limited
+straight that persists until it brakes again). So each point is judged on its
+own window — from 50 m of acceleration zone before it to 50 m of braking zone
+after it, corner to corner — with the speeds at both ends taken from the
+unperturbed lap (`speed_profile.open_segment_times`). A 3 % tighter path moves
+the two meeting points by well under 10 m even at 300 km/h, so the 50 m margin
+is generous. The answer is the same as re-solving the whole lap (largest
+difference 4·10⁻¹¹ of the largest sensitivity on Monza, Spa, the Nordschleife,
+two random tracks and two FS-car tracks; `tests/test_planning.py` checks it),
+but the work grows with points × corner length instead of points × lap length:
+per round 0.69 → 0.28 s at Monza, 1.10 → 0.28 s at Spa, 9.5 → 0.74 s on the
+Nordschleife. Short tracks whose windows would cover most of the lap keep the
+whole-lap computation.
+
 At the current line the first sum has exactly the same slope as the lap time,
 so each round moves the line downhill in lap time, while track limits and
 smoothness are handled exactly by the QP. Speeds and weights are re-measured
@@ -318,6 +336,25 @@ corner the car must slow for, so the lap time jumps by tenths of a second and
 the "gradient" is noise (forward and backward differences were uncorrelated).
 The optimiser stalled at the start on two of four tracks. The re-weighted QP
 never creates kinks because the bounds are part of the problem it solves.
+
+*Also tried and rejected, corner by corner (WP75, 911 GT3 RS on Monza, Imola,
+Spa, Mugello and Brands Hatch GP):*
+
+* **Running the refinement longer** (40 rounds, stop below 0.005 % per round
+  instead of 0.02 %): at most 5 ms gained. The method is converged; a
+  corner-by-corner search can only help by finding a *different* local optimum.
+* **Each corner choosing its own step** towards the QP's target (instead of one
+  step for the whole lap), stitched with 33 m ramps: slower on 4 of 5 tracks
+  (Monza even fell back to minimum curvature), −0.06 s at Brands Hatch. The
+  ramps put small kinks between corners, the same failure as above.
+* **Several starting lines** (minimum curvature, centre, shortest path, half
+  way between), refined each, then the fastest version of every corner
+  stitched together and refined again: the minimum-curvature start was the
+  fastest on all five tracks (others +0.10 to +0.44 s), the stitched line slower
+  than it on all five (+0.01 to +0.54 s).
+
+So the line is optimised for the whole lap at once; corners are the unit of
+*computation* (above) and of *analysis* (§5b), not of the line choice.
 
 ---
 
@@ -453,6 +490,42 @@ The minimum-curvature line alone is 7–15 % faster than the centre line.
 
 The files behind this table are in `runs/reference/` (`<vehicle>__<track>.npz`
 and `.png`); `scripts/evaluate.py` picks up the four circuit files for each car.
+
+**Compute time after WP75 (corner windows).** Same machine, nothing else
+running, 911 GT3 RS, minimum curvature + minimum time together (envelope not
+included): Monza 15.6 → 10.9 s, Imola 13.6 → 8.6 s, Spa 24.4 → 12.3 s, Mugello
+16.0 → 10.7 s, Brands Hatch GP 8.1 → 5.5 s, Nordschleife (20.8 km) 114.8 →
+31.0 s. Lap times and number of rounds unchanged (largest difference 1.3 µs).
+What remains is mostly judging the candidate lines of each round on the whole
+lap and the final full-resolution evaluation.
+
+### 5b. Corner by corner
+
+`mv/planning/corners.py` cuts a lap into corners from one braking point to the
+next (braking zone → apex → acceleration → the straight after it; bends taken
+flat out belong to their straight) and tabulates each piece. The straight is
+counted with the corner before it because the exit speed decides how fast the
+car goes down it, so a piece's time is the full price of how that corner was
+driven. `scripts/reference_lap.py` prints the table for the reference and,
+against the minimum-curvature line, where the minimum-time line wins its time;
+the rows are saved in the reference's `meta['corners']`. Any lap given on the
+same track stations (a driver's lap) can be compared the same way
+(`corner_table(reference, driver_lap)`). Monza, 911 GT3 RS:
+
+| # | brake at (m) | entry (km/h) | apex at (m) | apex (km/h) | top (km/h) | length (m) | time (s) | min. curvature line at this apex (km/h) | gain (s) |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 723 | 277 | 976 | 54 | 251 | 1250 | 26.786 | 53 | +0.195 |
+| 2 | 1973 | 251 | 2164 | 80 | 182 | 465 | 12.490 | 82 | +0.233 |
+| 3 | 2438 | 183 | 2587 | 111 | 178 | 352 | 9.119 | 109 | +0.103 |
+| 4 | 2790 | 178 | 2902 | 107 | 259 | 990 | 18.987 | 102 | +0.139 |
+| 5 | 3780 | 259 | 3983 | 116 | 261 | 1193 | 22.796 | 114 | +0.413 |
+| 6 | 4973 | 261 | 5245 | 115 | 277 | 1537 | 27.721 | 116 | +0.013 |
+
+The pieces add up to the lap (117.899 s) and the gains to the 1.096 s by which
+minimum time beats minimum curvature. Corner 1 is the first chicane plus the
+flat-out Curva Grande before the Roggia braking point; the largest gain (corner
+5, the Ascari complex) comes with an apex only 2 km/h faster — the time is won
+on the exit and the straight after it, as §2 predicts.
 
 ### Battery check (hybrid and electric car)
 

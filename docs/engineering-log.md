@@ -2756,3 +2756,61 @@ time got worse in one - not a goal on its own (noted for the eval report reader)
 and the reference-line experiment (WP74), both started 10 Dec ~21:00. Candidate afterwards: *explore, then
 consolidate* - multi_v8/latest with the floor removed so the noise can settle (one variable).
 
+## WP75 — Corner by corner: the line optimiser judges each point on its own corner; per-corner line choice tested and rejected ✅ (measured)
+
+**Objective.** Owner (12 Dec): implement whatever in his description of the ideal line is better than what we
+do, preferably "a corner by corner analysis, corner to corner or at least 500 m before and after the corner",
+expected to be faster and probably better. Check the method against the documentation first, not memory.
+
+**Approach.** Read `docs/08-reference-lap.md`, `mv/planning/raceline.py`, `speed_profile.py`, `reference.py`
+and the CLI. His description matched what we already do (car limits incl. load transfer and downforce ->
+minimum-curvature line -> corner speed -> latest braking point -> exit speed preferred through the minimum-time
+step); two parts were new: corners as the unit, and trying alternative lines per corner. Profiled first
+(911 GT3 RS, one CPU core): the cost of the minimum-time step is the sensitivity measurement - every point
+re-solves the whole lap, so it grows with (points)^2: 0.69 s per round at Monza (1929 points), 9.5 s on the
+Nordschleife (6921 points); whole reference 15.6 s and 114.8 s.
+1. *Corner windows* (`raceline._influence_windows`, `speed_profile.open_segment_times`, `braking_limited`):
+   a tighter path at point i only changes the speeds back through the braking zone leading to i and forward
+   through the acceleration zone after it, up to the next corner's braking zone. Each point is re-solved on
+   that window (50 m margin at both ends) with the end speeds from the unperturbed lap.
+2. *Per-corner line choice* (prototypes outside the repo): (a) each corner picks its own step towards the
+   QP target, stitched with 33 m ramps; (b) refine from four different starting lines, take the fastest
+   version of every corner, stitch, refine again. Control: the current method run longer (40 rounds,
+   stop at 0.005 %/round).
+3. *Corner-by-corner analysis* (`mv/planning/corners.py`): the lap cut from braking point to braking point,
+   one row per corner (entry, apex, top speed, time, and gain against a second lap on the same stations);
+   printed by `scripts/reference_lap.py` and saved in `meta['corners']`.
+
+**Verification.**
+
+| Check (911 GT3 RS) | Result |
+|---|---|
+| Window sensitivities vs whole-lap (Monza, Spa, Nordschleife, random 1 and 2; FS car on Magione and Brands Hatch Indy) | largest difference 4e-11 of the largest sensitivity (2.5e-9 on Brands Indy) - same answer |
+| Sensitivity time per round | Monza 0.69 -> 0.28 s, Spa 1.10 -> 0.28 s, Nordschleife 9.50 -> 0.74 s (x12.8); short tracks keep the whole-lap path |
+| Whole reference (min. curvature + min. time), alone on the PC | Monza 15.6 -> 10.9 s, Imola 13.6 -> 8.6, Spa 24.4 -> 12.3, Mugello 16.0 -> 10.7, Brands Hatch GP 8.1 -> 5.5, Nordschleife 114.8 -> 31.0 s |
+| Lap times after the change | identical (largest difference 1.3 µs), same number of rounds |
+| Control: current method run longer | at most 5 ms faster (Spa 155.794 -> 155.789 s): converged |
+| (a) per-corner step, stitched | slower on 4 of 5 (Imola +0.72 s, Mugello +1.22 s, Spa +0.15 s, Monza fell back to min. curvature), Brands Hatch GP -0.06 s |
+| (b) four starts, best corner of each, refined | min-curvature start fastest on all 5 (others +0.10 to +0.44 s); stitched line slower on all 5 (+0.01 to +0.54 s) |
+| Corner table, Monza | 6 corners; pieces add up to the lap (117.899 s) and the per-corner gains to the 1.096 s by which min. time beats min. curvature; largest gain Ascari +0.41 s with an apex only 2 km/h faster (won on the exit) |
+| Tests | 25 planning tests pass (3 new: windows = whole lap; corner split across the start line and merging; table adds up) |
+
+**Problems & resolutions.**
+* *Stitching line pieces makes kinks.* Both per-corner variants joined lines that differ where they meet; the
+  joins become small kinks the full-resolution spline punishes (Monza's three best coarse lines all lost to
+  minimum curvature at full resolution). Same failure as the L-BFGS attempt in doc 08 §2b. Root cause: the
+  minimum-time step already converges to a stationary point of the whole lap, so per-corner choices can only
+  find a different local optimum, and the joins cost more than any found. Resolution: the line stays one
+  whole-lap optimisation; corners are the unit of computation and of analysis, not of the line choice.
+* *Prototype bug:* including "step 0" among the global candidates let the optimiser stand still and stop early
+  (Monza fell back after one round). Fixed in the prototype before the numbers above; not in the repo code.
+* *The "> 40 min reference" of WP69* is not explained by this profile (Nordschleife was 115 s before the
+  change); it was most likely CPU contention with training. Not reproduced.
+* *Owner's points not implemented, and why:* kerbs - the imported tracks carry one width per side and no kerb
+  data, so the line keeps 0.2 m inside the edge (doc 08 §4: pessimistic by ~0.4 %); wet-weather slip - the
+  simulator already trains over a grip range; exploration of other lines - that is the learned driver's job
+  (it is not given the line).
+
+**Next steps.** The corner table is ready for a driver-vs-reference comparison per corner (where the driver
+loses its ~4 %, WP69) once a driver lap is recorded on the track stations. The FS audit (WP73) and the
+reference-hint experiment (WP74) stay on hold until the owner continues them.
