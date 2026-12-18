@@ -31,6 +31,7 @@ diary of what was tried, what worked and what did not is
 | [`docs/07-assetto-corsa-bridge.md`](docs/07-assetto-corsa-bridge.md) | Connecting to the running game; setup and verification checklist |
 | [`docs/08-reference-lap.md`](docs/08-reference-lap.md) | Physics reference lap (g-g-v diagram, racing line, speed profile) |
 | [`docs/09-race-bot.md`](docs/09-race-bot.md) | The race bot: a driver to race against in the game, learning a circuit from nothing |
+| [`docs/10-fs-readiness.md`](docs/10-fs-readiness.md) | Can it drive a real Formula Student car? What is wrong, and the gated steps to get there |
 | [`docs/fs-rules-dv-summary.md`](docs/fs-rules-dv-summary.md) | Formula Student 2027 driverless rules digest with rule numbers |
 | [`docs/vehicle-data-sources.md`](docs/vehicle-data-sources.md) | Where every number in `vehicles/library/` comes from |
 | [`docs/glossary.md`](docs/glossary.md) | Plain-language explanations of every technical term used |

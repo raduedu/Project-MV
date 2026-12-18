@@ -652,3 +652,17 @@ supersedes it — do not edit history.*
   whole-lap method is already converged. Windows use the speed profile's own braking/acceleration zones
   rather than a fixed ±500 m because the effect of a slower exit lasts to the next braking point, which can
   be more than 1 km away (Monza, the Nordschleife).
+
+### D-053 — On a real car a classical controller drives; the learned driver may only correct it, behind a safety layer
+
+* **Context.** Owner asked what stops the models from being used at a Formula Student competition, where there
+  is one car and no spare, and for a way to make the work applicable (WP73).
+* **Decision.** (1) The learned driver never controls a real car directly. (2) The target design is cones ->
+  map -> computed line -> classical tracking controller -> independent safety layer -> actuators; a learned part
+  may later add a small bounded correction in front of the safety layer. (3) Progress follows the gated steps of
+  `10-fs-readiness.md`; free space around the car, not our software, sets the allowed speed.
+* **Why.** Measured: the FS driver fails 16 of 16 tracks with 80 ms of extra delay (AMZ reports about 300 ms on
+  their car), with 23 m of sight, or with three mild disturbances together. The teams we surveyed use this
+  classical design; learned racing on real cars has been published, as far as we found, only on small models.
+* **Relation to "always at the limit" (architecture 1b).** Unchanged in simulation and in the game. On a real car
+  the limit is approached from below, lap after lap (step 7), because an overstep cannot be reset.

@@ -90,6 +90,10 @@ def test_lap_round_trip_through_shared_memory():
         assert d.seq % 2 == 0 and d.lap_id == lap_id and d.n_car == 500 and d.n_ghost == 500
         assert d.command == Command.PLAY and abs(d.speed - 0.5) < 1e-6 and d.loop == 0
         assert abs(d.car_x[123] - p["car"]["x"][123]) < 1e-3 and abs(d.ghost_yaw[499] - p["ghost"]["yaw"][499]) < 1e-5
+        for who in ("car", "ghost"):                      # every sample, the first ones too (WP76: were random memory)
+            for f, want in p[who].items():
+                got = np.array(getattr(d, f"{who}_{f}")[:500], np.float32)
+                assert np.array_equal(got, want.astype(np.float32)), (who, f)
         assert bytes(d.label).rstrip(b"\0").decode() == "test lap | ghost"
         seq0 = d.command_seq
         link.command(Command.PAUSE)
@@ -361,6 +365,13 @@ def test_demo_assists_are_applied_and_the_owners_come_back(tmp_path):
     assert L.restore_owner_assists(path, backup) and path.read_text() == owner and not backup.exists()
     assert not L.restore_owner_assists(path, backup)                # nothing left to restore
 
+
+
+def test_assists_and_race_settings_are_in_the_folder_the_game_reads():
+    """WP76: the demo assists went to Documents/cfg, which the game never reads."""
+    import mv.ac.launch as L
+    assert L.assists_ini_path() == L.documents_dir() / "Assetto Corsa" / "cfg" / "assists.ini"
+    assert L.assists_ini_path().parent == L.race_ini_path().parent
 
 
 def test_only_the_demo_games_watchdog_restores_the_owners_assists(tmp_path, monkeypatch):

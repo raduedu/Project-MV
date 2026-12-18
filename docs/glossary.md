@@ -139,3 +139,9 @@ topic. Where a term has a symbol in the code it is given in `code font`.
 | Skidpad | Figure-of-eight event measuring cornering. |
 | Acceleration | 75 m straight-line event. |
 | DOO / OC | Down-or-out (cone knocked over) / off-course. |
+| SLAM | Simultaneous Localisation And Mapping: building the cone map while working out where the car is in it. |
+| Safety layer / safety filter | Separate, simple program between any driver and the actuators; it blocks a command that has no safe continuation. |
+| Residual (learning) | The network adds a small, limited correction to a classical controller instead of driving alone. |
+| Run-off | Empty space beside the track: what stops a car safely when the software is wrong. |
+| Hardware in the loop | The real computer and actuators, with a simulator playing the car. |
+| Dead time (delay) | Time between something happening and the car's reaction to it. |

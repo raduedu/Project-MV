@@ -154,7 +154,8 @@ strength from mid-grid without causing contact.
 
 ## Phase 6 — Formula Student Driverless 🔲
 
-Reference: `fs-rules-dv-summary.md` (rule numbers there).
+Reference: `fs-rules-dv-summary.md` (rule numbers there). **Order and pass/fail gates: `10-fs-readiness.md`
+(D-053)**; it replaces the "Validation ladder" row below.
 
 | Work package | Content |
 |---|---|

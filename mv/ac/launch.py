@@ -255,7 +255,7 @@ def assists_owner(marker: Path | None = None) -> str | None:
 
 
 def assists_ini_path() -> Path:
-    return documents_dir() / "cfg" / "assists.ini"
+    return race_ini_path().with_name("assists.ini")
 
 
 def restore_owner_assists(path: Path | None = None, backup: Path | None = None) -> bool:

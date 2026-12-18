@@ -388,14 +388,16 @@ class ViewerLink:
         n = len(car["t"])
         for f in _CAR_FIELDS:
             arr = getattr(d, f"car_{f}")
-            ctypes.memmove(arr, np.ascontiguousarray(car[f], np.float32).ctypes.data, 4 * n)
+            buf = np.ascontiguousarray(car[f], np.float32)     # keep it: a temporary is freed before it is read
+            ctypes.memmove(arr, buf.ctypes.data, 4 * n)
         d.n_car = n
         d.car_lap_time = float(payload["meta"]["lap_time"])
         if ghost is not None:
             m = len(ghost["t"])
             for f in _GHOST_FIELDS:
                 arr = getattr(d, f"ghost_{f}")
-                ctypes.memmove(arr, np.ascontiguousarray(ghost[f], np.float32).ctypes.data, 4 * m)
+                buf = np.ascontiguousarray(ghost[f], np.float32)
+                ctypes.memmove(arr, buf.ctypes.data, 4 * m)
             d.n_ghost = m
             d.ghost_lap_time = float(payload["ghost_meta"]["lap_time"])
         else:

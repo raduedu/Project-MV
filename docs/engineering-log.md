@@ -2114,7 +2114,7 @@ they are (follower lag at FS-car speeds; not worth a wider margin for the whole 
 **Owner (17:04, screenshot at Spa, 138 km/h, 2.3 g).** Spa is "perfect" except that it goes off the
 track just before a fast corner ("a bit too strict"); Monza: suspension still bad, "especially on the
 right side". The game's assists were checked afterwards: the owner's own file was correctly restored
-and no backup left, i.e. the Monza demo ran with damage off - so this is not damage.
+and no backup left, i.e. the Monza demo ran with damage off - so this is not damage. *(Wrong, see WP76: the game never read that file.)*
 
 **Cause.** The car the game moves is the heavier Tatuus following the FS car's line: in fast high-g
 corners it follows a little late and drifts wide; in tight chicanes (Monza's Rettifilo and Roggia,
@@ -2814,3 +2814,81 @@ Nordschleife (6921 points); whole reference 15.6 s and 114.8 s.
 **Next steps.** The corner table is ready for a driver-vs-reference comparison per corner (where the driver
 loses its ~4 %, WP69) once a driver lap is recorded on the track stations. The FS audit (WP73) and the
 reference-hint experiment (WP74) stay on hold until the owner continues them.
+
+## WP73 — Could our models drive at a Formula Student competition? Audit and gated plan ✅ (measured in simulation)
+
+**Objective.** Owner: find as many flaws as possible in our modelling, why we could not use it at FS competitions
+(one car, no spare), and a way to make it applicable.
+
+**Approach.** (1) Survey of published driverless stacks and learned racing (sources in `10-fs-readiness.md` §1;
+AMZ, the velocity-planning paper and the safety filter read from the PDFs, the others partly). (2) Probes of the
+FS driver and simulator from the interrupted audit of 11-12 Dec, recovered. (3) The claims that matter most
+re-measured with a new script on 16 new `fs_segments` tracks (seed 20261218, 2 laps, strict, CPU), or read in code.
+
+**Verification** (`fs_v4_circuits/latest`, tracks finished of 16).
+
+| Nominal | 25 m view | 23 m | 20 m | grip 0.9 | 0.8 | 0.7 | +40 ms | +80 ms | 30 m + grip 0.9 + 40 ms |
+|---|---|---|---|---|---|---|---|---|---|
+| 16 | 16 | 0 | 1 | 16 | 10 | 0 | 12 | 0 | 0 |
+
+The body crossed the edge on all 16 nominal tracks. Also confirmed: regenerative braking puts no force on the car
+in the model; a NaN input raises `ValueError` in `net.act` (and passes silently under `python -O`); curvature input
+saturates below 8.3 m radius. Car-number sensitivity (recovered probe, not repeated): front roll stiffness
+0.52 -> 0.45 or front downforce 45 -> 50 % makes the car spin in a steady 80 km/h corner.
+
+**Problems & resolutions.**
+* *The 17-agent audit exceeded the usage limit three times* and wrote no conclusions. Resolution: its probe
+  outputs were recovered from the logs; the audit was finished by hand.
+* *Sharp failure between 25 and 23 m of sight.* Most likely not physics: the driver was trained on 25-60 m only,
+  so anything below is unknown to it. Retraining would move the cliff; it would not fix delay or perception.
+* *"100 % completed" was misleading:* the evaluation tolerates 1 m over the edge, so it never showed cones hit.
+* *Draft claims corrected after checking:* the 190 kg car is outside the trained range but was driven without
+  failure; the smallest real car in the cited papers is 1:28, not 1:43.
+
+**Next steps.** In this order: delay, cone errors and the missing physics in the simulator; safety layer with
+fault tests; tracking controller; only then training. See `10-fs-readiness.md` §6.
+
+## WP76 — Audit of the Assetto Corsa integrations: 20 findings, cause of the messed-up lap start ✅ (lap start fixed, confirmed in the game by the owner; bridge findings open)
+
+**Objective.** Owner: find the flaws in all our integrations. Includes the owner's report that the start of a
+lap played in the game is messed up until the car gets going.
+
+**Approach.** One read-only audit agent on every place where data enters or leaves the simulator, with probe
+scripts outside the repository; the game was never started. The findings below marked (checked) were confirmed
+a second time, in the code or by a separate test.
+
+**Verification - main findings.**
+
+| Finding | Where | Evidence |
+|---|---|---|
+| Race bot drives on frozen data (checked) | `racebot.py` `race()`: only `st is None` | 1501 commands in 60 s after the last state |
+| Stop does not brake (checked) | `session.py` `close()`: fail-safe, then release at once | brake seen in 0 of 30 trials |
+| Fail-safe straightens the wheel in a corner | `backends.py` `failsafe()` | 1.6 m off path against 0.6 m when following it (R 30 m, 61 km/h) |
+| First samples of every lap are random memory (checked) | `viewer_link.py` `load()`: `memmove` from a temporary array already freed | 36 of 36 loads wrong; own test: 50 of 50 copies damaged, 0 of 50 with the copy kept in a variable |
+| Demo assists written to a file the game never reads (checked) | `launch.py` `assists_ini_path()` lacks `Assetto Corsa` | the real file still has damage 100 %, ABS 1, tyre wear 1 |
+| Old position mixed with new speed | `reader.py`, `telemetry.py` | heading 26 degrees wrong after 0.45 s |
+| System identification certain but wrong with a wrong mass | `sysid/replay.py` | downforce x1.31, brakes x1.35, both "determined" |
+| No FS test in the automatic evaluation | `eval_suite.py` | seven GT circuits only |
+| Hills dropped at import | `track_import.py` | Spa 102 m of height, slopes to 15 % |
+
+**The messed-up lap start: four causes.** (a) Random first samples: in the test the car was placed 433 m off, or
+not at all, then teleported every frame for about 0.2 s. (b) The car is placed at 138-322 km/h with only position
+and speed set: wheels, engine speed and gear do not match. (c) Damage is on at 100 %, because of the wrong folder.
+(d) Likely, not proven: the first placement of a game session faces backwards.
+
+**Correction to WP55-WP57.** The demo assists never reached the game. "Damage off" was verified against the wrong
+file, so the conclusion in WP57 that Monza's problem "is not damage" does not hold. Lesson: verify a setting by
+what the game reports, not by reading back the file we wrote.
+
+**Fixed (owner's go, 18 Dec).** (1) `ViewerLink.load` keeps the converted copy in a variable until it has been
+copied. (2) `assists_ini_path()` is now the folder of `race.ini`, so the demo assists reach the game; the owner's
+file is backed up and put back by the exit watchdog as designed in WP55-56. Why the old tests missed both: one
+checked only samples 123 and 499, the others replaced the path with a temporary file. New tests compare every
+sample of every channel and check the real path; both failed on the old code and pass on the new.
+
+**In-game check (owner, 18 Dec).** Four demo starts with the fixed code: the start of the lap is fine now. All 220
+tests pass. After the game closed, the owner's own assists file was back in place. Whether damage was off during
+the demos was not confirmed separately (the game's logs do not say).
+
+**Next steps.** Causes (b) and (d) are not worth changing while the start looks right. For the bridge: stop on
+stale data, and hold the brake until the car stands still.
