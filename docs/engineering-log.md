@@ -2892,3 +2892,46 @@ the demos was not confirmed separately (the game's logs do not say).
 
 **Next steps.** Causes (b) and (d) are not worth changing while the start looks right. For the bridge: stop on
 stale data, and hold the brake until the car stands still.
+
+## WP74 — Does the computed line make a better driver? Classical tracker against the learned driver ✅ (measured in simulation)
+
+**Objective.** Owner's question: if the perfect lap can be calculated, why explore? Test what the computed
+reference is worth: driven directly by a classical controller, or given to the learned driver as a hint.
+
+**Approach.** A tracking controller (steers to the computed line, follows its speed profile, with yaw damping)
+against `multi_v8_explore/latest`, 911 GT3 RS, 5 circuits, strict. Same for the FS car on 12 FS-style tracks. One
+agent, CPU only, nothing trained. Headline numbers checked against the raw logs; the delay result tested again.
+
+**Verification.** 911, sum of the 5 flying laps; reference 606.80 s. Laps finished of 5 in the other rows.
+
+| | Learned driver | Tracker 103 % speed | Tracker 100 % | Tracker 95 % |
+|---|---|---|---|---|
+| Sum | 625.27 s | **619.22 s** | 626.96 s | 657.92 s |
+| Grip 0.9 | **5** | 0 | 0 | 5 |
+| Grip 0.8 | 0 | 0 | 0 | 0 |
+| +40 ms delay | 0 (2 in the gentler test) | 0 | 2 | 4 |
+| +80 ms delay | 0 | 0 | 0 | 0 |
+
+FS car, 12 tracks: learned drivers 1.8 % (`fs_v3`) and 3.9 % (`fs_v4`) slower than the reference, over the edge on
+all 12; tracker at 95 % speed 11.2 % slower, inside on 10. With +40 ms: learned (latest) 4-5 of 12, tracker 0.
+
+**What it means.** The calculation gives the best lap for a *known* car and grip. The tracker then drives it 1.0 %
+faster than the learned driver, at a speed chosen on these same five circuits (best case; at 104 % it finishes 4).
+When grip is 10 % lower the plan is wrong and it crashes, while the learned driver adapts. That is what learning
+adds. The learned driver loses mostly through its line (9.4 s, against 2.0 s for the tracker).
+
+**Problems & resolutions.**
+* *The first trackers spun* (Imola, Monza) even at 94 % speed. They needed yaw damping, a stronger path
+  correction, and a reference that brakes less while cornering.
+* *Was the delay failure caused by the test?* The learned driver sees its previous action; the test fed the one it
+  issued, not the one the car received. With the received one it finishes 2 of 5 instead of 0: the size depends on
+  the set-up, the weakness is real. Two older drivers also finish 0 of 5.
+* *The tracker is flattered:* it reads the true sideways speed, which a real car must estimate.
+
+**Decision.** No GPU training for a speed hint (it does not address the line) or a residual design (on FS tracks
+the learned drivers are already faster than the tracker). Not measured: predictive control (MPC), a tracker that
+estimates grip, softer steering gains under delay.
+
+**Next steps (paused by the owner, 18 Dec).** Train an FS driver with random command delay (about 3 h of GPU, through
+the plan). Later, if wanted: give the driver the line **and** speed; this changes the observation contract. Scripts
+and reports are kept locally in `runs/audit_20261218/`.

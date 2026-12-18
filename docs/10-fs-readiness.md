@@ -132,6 +132,11 @@ Why this shape:
 * **The learned part only corrects**, within a fixed small limit. Switch it off and the car still drives.
 * **The safety layer is separate, simple and not learned.** It does not need to be fast, only right.
 
+**Our first tracking controller is not ready either** (WP74). On 12 FS-style tracks at 95 % of the computed speed it
+finished all 12 and stayed inside the edges on 10, where the learned drivers crossed the edge on all 12. But it
+finished **none** with 40 ms of extra delay, and unlike the learned driver it does not slow down when grip drops.
+So the shape above is the target, and delay is the first thing to solve, for both.
+
 ### The safety layer's rules
 
 | Check, every step | If it fails |
