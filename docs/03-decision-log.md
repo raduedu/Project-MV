@@ -666,3 +666,21 @@ supersedes it — do not edit history.*
   classical design; learned racing on real cars has been published, as far as we found, only on small models.
 * **Relation to "always at the limit" (architecture 1b).** Unchanged in simulation and in the game. On a real car
   the limit is approached from below, lap after lap (step 7), because an overstep cannot be reset.
+
+### D-054 — Drivers are mirror-symmetric, learn in smaller steps, and a finished run is judged on its averaged snapshots too
+
+* **Context.** Owner asked for faster models (WP78). The same corner was driven differently to the left and to the
+  right, and neighbouring snapshots of one run differed by 2-5 s over the 7 circuits.
+* **Decision.** (1) New trainings use `--symmetric`: the network answers the real and the mirrored view and averages.
+  (2) Every finished run also saves `average.pt`, the mean weights of its last five snapshots, and the standard
+  evaluation tests it beside `best.pt` and `latest.pt`. (3) New trainings use `--target-kl 0.004` (was 0.012).
+* **Why.** Measured without any training: symmetry made all five drivers tried faster (0.15-0.60 % at normal grip);
+  averages of one run's snapshots beat the typical snapshot they were made from. In training, symmetry alone was
+  less reliable; with three times smaller steps all snapshots were faster than the start and finished everything
+  (816.1 s against 819.9 s, the first gain after 12 h of training without one). Lowering the noise on a schedule
+  instead gave nothing. Symmetry is built into the network
+  rather than added as mirrored training data, because existing drivers then gain at once and no second batch of data
+  has to be stored. The cost is that each network call does twice the work.
+* **Limits.** Neither guarantees reliability: multi_v9, which drives over the limit, finished two circuits fewer with
+  symmetry. Completion is still checked for every driver. The mirror assumes a car that is the same on both sides. Smaller steps
+  were measured on the solo 911 driver only, over 450 updates.

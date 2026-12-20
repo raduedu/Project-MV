@@ -38,6 +38,7 @@ class MultiCarEnv:
         self.num_obs, self.num_actions, self.obs_layout = first.num_obs, first.num_actions, first.obs_layout
         assert all(e.num_obs == self.num_obs for e in self.envs)
         self.per_car = per_car
+        self.mirror_map = first.mirror_map
 
     # the three methods the learner uses -------------------------------------
     def observe(self) -> torch.Tensor:

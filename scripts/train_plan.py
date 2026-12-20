@@ -177,6 +177,9 @@ def job_info(job: dict, running: dict[str, int] | None = None) -> dict:
                     tracks.append({"track": mm.group(1), "lap": lap, "note": "" if lap else v.strip("-() ")})
             pct = re.match(r"\s*(\d+)", lines[0]) if lines else None
             info["validation"] = {"completed_pct": int(pct.group(1)) if pct else None, "tracks": tracks}
+    iters = int(_arg(job, "--iters", 0) or 0)
+    if iters and not info["hours_goal"] and info["update"]:      # limited by updates: estimate its hours from the speed so far
+        info["hours_goal"] = round(info["hours"] / info["update"] * iters, 2)
     goal = info["hours_goal"]
     info["progress"] = 1.0 if info["state"] == "done" else (min(info["hours"] / goal, 1.0) if goal > 0 else 0.0)
     return info

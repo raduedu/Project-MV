@@ -17,7 +17,8 @@ What happens
   the ones ``tracks/sets.yaml`` holds out (so "unseen real circuit" stays measured).
 * Progress is printed, written to ``runs/<name>/log.csv`` and to TensorBoard
   (``tensorboard --logdir runs``).  ``runs/<name>/latest.pt`` is the newest
-  driver, ``best.pt`` the one with the best validation result so far.
+  driver, ``best.pt`` the one with the best validation result so far; a finished
+  run also gets ``average.pt``, the mean of its last snapshots (log WP78).
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ sys.path.insert(0, str(ROOT))
 from mv.envs.multi_car import MultiCarEnv  # noqa: E402
 from mv.envs.racing_env import EnvConfig, RacingEnv  # noqa: E402
 from mv.rl.evaluate import evaluate  # noqa: E402
-from mv.rl.ppo import PPO, PPOConfig  # noqa: E402
+from mv.rl.ppo import PPO, PPOConfig, average_drivers  # noqa: E402
 from mv.rl.pretrain import warm_start  # noqa: E402
 from mv.control.scripted import ScriptedDriver  # noqa: E402
 from mv.track.generator import max_length_m, random_track, random_tracks  # noqa: E402
@@ -127,6 +128,8 @@ def load_grown(net, state: dict) -> None:
     own = net.state_dict()
     grown = []
     for key, old in state.items():
+        if key.startswith("mirror_"):             # describes the inputs, not a skill: the new one is right
+            continue
         new = own[key]
         if old.shape == new.shape:
             own[key] = old
@@ -145,6 +148,11 @@ def load_grown(net, state: dict) -> None:
     net.load_state_dict(own)
     if grown:
         print(f"observation grew: new inputs start with zero weight ({', '.join(grown)})", flush=True)
+
+
+def scheduled_noise(start: float, final: float, done: float) -> float:
+    """Exploration noise after a share ``done`` (0-1) of the run: from ``start`` to ``final`` in equal ratios."""
+    return start * (final / start) ** min(max(done, 0.0), 1.0)
 
 
 def keep_awake() -> None:
@@ -214,6 +222,12 @@ def main() -> None:
                          "(nearly) in the gear that pulls hardest, default 0.93 (engineering log WP36)")
     ap.add_argument("--min-noise", type=float, default=None,
                     help="floor for the exploration noise (default 0.03)")
+    ap.add_argument("--symmetric", action="store_true",
+                    help="the driver looks at every situation twice, once mirrored left-right, and averages (log WP78); "
+                         "kept automatically when --init-from is already such a driver")
+    ap.add_argument("--final-noise", type=float, default=None,
+                    help="explore, then consolidate (log WP78): lower the exploration noise on a fixed schedule from "
+                         "--reset-noise to this value over the run, instead of letting the driver choose it")
     ap.add_argument("--real-tracks", default="",
                     help="also train on imported real circuits: 'all' or comma-separated names; circuits held out in "
                          "tracks/sets.yaml (never_train) are always excluded (engineering log WP42)")
@@ -245,6 +259,9 @@ def main() -> None:
     ap.add_argument("--teacher", type=Path, default=None,
                     help="warm start by copying an existing trained driver (.pt) - e.g. to give a BIGGER network "
                          "today's skill before PPO continues (engineering log WP30)")
+    ap.add_argument("--target-kl", type=float, default=None,
+                    help="how much one update may change the driver (default 0.012); smaller = it wanders less around "
+                         "its best point but learns more slowly (log WP78)")
     ap.add_argument("--kl-stop", type=float, default=0.0,
                     help="end a PPO update early once it changed the driver by more than this many times "
                          "the target (e.g. 4); protects a good driver from one oversized step")
@@ -255,6 +272,9 @@ def main() -> None:
     args = ap.parse_args()
     if args.hours is None and args.steps is None and args.iters is None:
         args.iters = 300
+
+    if args.final_noise is not None and not args.reset_noise:
+        ap.error("--final-noise needs --reset-noise (the value it starts from)")
 
     if not args.allow_sleep:
         keep_awake()
@@ -271,12 +291,18 @@ def main() -> None:
         ppo_cfg.minibatches = args.minibatches
     if args.hidden:
         ppo_cfg.hidden = tuple(int(x) for x in args.hidden.split(","))
+    if args.target_kl:
+        ppo_cfg.target_kl = args.target_kl
     if args.kl_stop:
         ppo_cfg.kl_stop = args.kl_stop
     if args.rollout:
         ppo_cfg.rollout_steps = args.rollout
+    ppo_cfg.symmetric = args.symmetric or bool(args.init_from and torch.load(
+        args.init_from, map_location="cpu", weights_only=False)["cfg"].get("symmetric"))
     if args.min_noise:
         ppo_cfg.min_std = args.min_noise
+    if args.final_noise is not None:
+        ppo_cfg.min_std = min(ppo_cfg.min_std, args.final_noise)       # the floor must not cut the schedule short
     if args.history:
         env_cfg.history_steps = args.history
     if args.grip_range:
@@ -380,7 +406,7 @@ def main() -> None:
             def act(self, obs, deterministic=True):
                 return tnet.act(obs, deterministic=True)
             def value(self, obs):                         # its critic too (log WP44)
-                return tnet.critic(tnet.obs_norm(obs)).squeeze(-1)
+                return tnet.value(obs)
 
         # the copied critic's numbers are in the teacher's return scale - use the same scale
         ppo.ret_norm.load_state_dict(torch.load(args.teacher, map_location=args.device, weights_only=False)["ret_norm"])
@@ -433,6 +459,11 @@ def main() -> None:
     try:
         while True:
             it += 1
+            if args.final_noise is not None:
+                done = max(hours / args.hours if args.hours else 0.0, ppo.total_steps / args.steps if args.steps else 0.0,
+                           (it - 1) / args.iters if args.iters else 0.0)
+                with torch.no_grad():
+                    ppo.net.log_std.fill_(float(np.log(scheduled_noise(args.reset_noise, args.final_noise, done))))
             stats = ppo.collect()
             upd = ppo.update()
 
@@ -529,6 +560,9 @@ def main() -> None:
     if paused:
         print(f"paused at update {it}: driver saved to {run / 'latest.pt'}; continue with --resume", flush=True)
         sys.exit(EXIT_PAUSED)
+    snapshots = sorted(run.glob("eval_[0-9]*.pt"))
+    if len(snapshots) >= 5:
+        average_drivers([*snapshots[-4:], run / "latest.pt"], run / "average.pt")
     (run / "FINISHED").write_text(f"update {it}, {ppo.total_steps} decisions, {hours:.2f} h\n")
     print(f"done: {run}")
 

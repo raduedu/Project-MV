@@ -7,7 +7,7 @@ low priority, the next GPU job is not slowed), and it can be run by hand::
 
     python scripts/eval_suite.py runs/race_v4_contact          # writes runs/race_v4_contact/eval_report.{md,json}
 
-Both ``best.pt`` and ``latest.pt`` are tested (``best`` is picked by a validation score that saturates at
+``best.pt``, ``latest.pt`` and ``average.pt`` are tested (``best`` is picked by a validation score that saturates at
 94-100 % and has chosen the worse one before, WP66). Tests are chosen from the run's own settings:
 
 * **solo** (always): the run's first car, full map, strict laps (leaving the track ends the run - only clean
@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 SOLO = ["imola", "ks_red_bull_ring__layout_gp", "monza", "mugello", "spa", "ks_laguna_seca", "ks_brands_hatch__gp"]
+CHECKPOINTS = ("best.pt", "latest.pt", "average.pt")       # average: mean of the last snapshots (WP78)
 NEVER_TRAINED = {"mugello", "ks_laguna_seca", "ks_brands_hatch__gp", "ks_nordschleife__nordschleife"}
 SENSOR_VIEW_M = 120.0
 RACE_TRACKS = ["spa", "monza", "ks_brands_hatch__gp"]
@@ -195,7 +196,7 @@ def report_md(run: Path, results: list[dict], seconds: float) -> str:
              f"Standard battery (scripts/eval_suite.py, WP71), {time.strftime('%Y-%m-%d %H:%M')}, "
              f"{seconds / 60:.0f} min. Car: `{_vehicle(run)}`. Started from: `{cfg['args'].get('init_from')}`. "
              "Strict laps only. Never-trained circuits are marked *.", ""]
-    for ck in ("best.pt", "latest.pt"):
+    for ck in CHECKPOINTS:
         rs = [r for r in results if r.get("ck") == ck]
         if not rs:
             continue
@@ -241,7 +242,7 @@ def main() -> int:
     run = a.run if a.run.is_absolute() else ROOT / a.run
     args = _config(run)["args"]
     want = set(a.only.split(",")) if a.only else {"solo", "sensors", "nordschleife", "race"}
-    cks = [c for c in ("best.pt", "latest.pt") if (run / c).is_file()]
+    cks = [c for c in CHECKPOINTS if (run / c).is_file()]
     jobs = []
     for ck in cks:
         if "solo" in want:

@@ -24,6 +24,8 @@ topic. Where a term has a symbol in the code it is given in `code font`.
 | Discount `gamma` | How much future reward counts. 0.995 at 25 Hz means the driver cares about roughly the next 8 seconds. |
 | KL (divergence) | A measure of how much an update changed the driver's behaviour; the learning rate is steered to keep it small. |
 | Exploration noise `std` | Random variation added to actions during training so new things get tried. Shrinks as the driver becomes sure. |
+| Explore, then consolidate | First train with much exploration noise to find faster ways of driving, then with little, so the driver learns to do them cleanly. Tried in WP78: calmer, but not faster. |
+| Symmetric driver | Takes a left corner exactly like the mirrored right corner, because it averages its answers to the real view and to the mirrored view. |
 | Behaviour cloning / imitation | Supervised learning: copy what a teacher does. |
 | DAgger | Imitation where the student drives part of the time and the teacher labels what it should have done, so the student learns to recover. |
 | Warm start | Initialising the network by imitation before RL begins. |

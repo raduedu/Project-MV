@@ -2962,3 +2962,122 @@ runs, and still starts if the file is locked. Full suite: 222 passed. Not tried 
 
 **Next steps.** If the FS car is to be shown on the Nordschleife (at least 9 minutes), laps over 8 minutes need a
 coarser time step or a larger block in both the Python and the Lua layout.
+
+## WP78 — Making the drivers faster: a driver that sees the mirror image, smaller learning steps, averaged snapshots ✅
+
+**Objective.** Owner (20 Dec): find the best ways to make the models faster, experiment, then prepare the training;
+safety comes after that. Starting point: `multi_v8_explore/latest`, 819.9 s on the 7 circuits; 6 more hours of
+exploration (`multi_v9`) had not helped (WP72).
+
+**Survey.** One agent searched, the abstracts and three papers were then checked.
+* *Symmetry:* policies that are mirror-symmetric by construction learn faster ([MDP Homomorphic Networks,
+  2020](https://arxiv.org/abs/2006.16908)); mirrored training data gave the best result on every task in [Mittal
+  et al., 2024](https://arxiv.org/abs/2403.04359).
+* *Plateaus:* too large policy steps for the noise in the data make PPO circle around an optimum instead of settling
+  ([2026](https://arxiv.org/abs/2603.06009)). Our exploration noise had grown by itself from 0.12 to 0.22.
+* *Averaging along one PPO run* was worse than plain PPO in [CAPO, 2026](https://arxiv.org/abs/2603.12596).
+* *Horizon:* 8 s here; AssettoCorsaGym uses 5 s at the same 25 Hz ([2024](https://arxiv.org/abs/2407.16680)). No reason to
+  change it.
+
+**Approach.**
+1. *Symmetric driver* (`PPOConfig.symmetric`, `train.py --symmetric`). The driver answers the real view and the
+   mirrored view, and the two answers are averaged (steering sign flipped). `RacingEnv.mirror_map()` says how each input
+   changes in a mirror; it is saved with the driver, so every tool that loads a driver works unchanged. The observation
+   contract is untouched. Existing drivers can be converted without training.
+2. *Averaged snapshots.* Every run keeps a driver at each validation (every 90-100 updates); the weights of the last five
+   are averaged. A finished run now saves this as `average.pt`, and the standard evaluation tests it too.
+3. *Explore, then consolidate* (`train.py --final-noise`): the noise falls on a fixed schedule instead of being chosen by
+   the driver. `multi_v10_settle`: 450 updates from multi_v8/latest, 0.12 -> 0.03. Control: multi_v9 up to update 450 (same
+   start, same settings, noise not scheduled). Judged on the last three snapshots and their average.
+4. *Symmetric training* (`multi_v12_sym`: multi_v9's settings plus `--symmetric`) and *smaller steps* (`multi_v13_sym_kl`: the
+   same plus `--target-kl 0.004` instead of 0.012), 450 updates each, side by side.
+
+**Verification.** Same weights before and after, no training. Strict laps, 2 laps, CPU. 911: the 7 standard circuits and 15
+others (12 new random ones).
+
+| Driver made symmetric | lap time, normal grip | faster on | finished | lap time, low grip | finished, low grip |
+|---|---|---|---|---|---|
+| multi_v8/latest (grip 0.92) | -0.40 % | 20 of 22 | 22 -> 22 of 22 | -0.56 % | 20 -> 22 |
+| multi_v5/best (0.92) | -0.24 % | 19 of 22 | 22 -> 22 | -0.53 % | 21 -> 22 |
+| multi_v9/latest (0.92) | -0.30 % | 18 of 20 | 22 -> **20** | -0.37 % | 18 -> 18 |
+| fs_v4/latest, 24 new FS tracks (0.9) | -0.52 % | 18 of 24 | 24 -> 24 of 24 | -0.73 % | 20 -> 23 |
+| fs_v3/best, 24 new FS tracks (0.9) | -0.60 % | 22 of 24 | 24 -> 24 | -0.93 % | 21 -> 21 |
+| f1_ver/latest, 7 circuits (0.9) | -0.15 % | 4 of 7 | 7 -> 7 of 7 | -0.44 % | 7 -> 7 |
+
+The FS drivers also spend 23-24 % less time with the body over the edge (1056 -> 817 and 706 -> 537 decisions).
+
+| 911, 7 circuits | sum | 15 other tracks | finished, grip 0.92 |
+|---|---|---|---|
+| multi_v8/latest | 819.89 s | reference | 20 of 22 |
+| the same, symmetric | 818.42 s | -0.50 % | 22 |
+| average of multi_v8's last 5 snapshots | 820.20 s | -0.28 % | 22 |
+| that average, symmetric | **817.52 s** | **-0.72 %** | 21 |
+
+Averaging over 8 to 24 snapshots of multi_v9 gave the same picture: each average beat the typical snapshot in it.
+Mixing two different runs (v8 with v9, v8 with v5) did not help.
+
+| FS drivers, 24 new FS tracks, average of 5 + symmetric against the original | lap time | finished | decisions over the edge |
+|---|---|---|---|
+| fs_v4, normal grip / grip 0.9 | -0.53 % / -0.70 % | 24 -> 24 / 20 -> 23 | 1056 -> 922 / 954 -> 816 |
+| fs_v3, normal grip / grip 0.9 | -0.63 % / -0.91 % | 24 -> 24 / **21 -> 24** | 706 -> 675 / 1053 -> 531 |
+
+For the FS car the speed comes from the symmetry. Averaging alone finishes 24 of 24 at grip 0.9 with both drivers.
+
+Race bot (`race_v3`, symmetric): solo 829.16 -> 826.83 s, sensors 11/11 as before, Nordschleife flying laps
+7:49.0 / 7:49.1 -> 7:47.0 / 7:46.5. Six standard races: places 3 3 2 3 2 3 -> 2 3 4 4 3 3, with one long contact at Monza.
+The rivals use the same network, so they got faster too. Nine more races each (grid gaps 10, 15, 25 m): places
+3 3 3 4 4 3 2 2 3 -> 3 3 3 4 4 4 1 3 4, contact steps of all cars 3027 -> 3007, times off the road 11 -> 3. So symmetry makes
+the race bot faster alone but not better at racing; `race_v3_racing/latest` stays the race bot.
+
+Explore, then consolidate: **rejected, no gain**.
+
+| 450 updates from multi_v8/latest (819.9 s) | multi_v9 (control) | multi_v10 (noise 0.12 -> 0.03) |
+|---|---|---|
+| sum of 7 circuits, update 450 / average of 270-450 | 823.8 / **821.5 s** | 826.4 / 824.6 s |
+| 15 other tracks against multi_v8/latest, same two | +0.34 % / +0.12 % | +0.52 % / +0.31 % |
+| that average made symmetric: 7 circuits / 15 others | 820.5 s / -0.12 % | 821.7 s / -0.13 % |
+| last 150 updates of training: crashes per 100 km / reward per decision | 10.3 / 0.429 | 7.0 / 0.441 |
+
+Training looked better (fewer crashes, more reward), but the laps were slower on the 7 circuits and at best equal on the
+others. Neither run beat its starting driver on the 7 circuits. A calmer training curve is therefore no proof
+of a faster driver; only strict laps count.
+
+Symmetric training, and smaller steps: **smaller steps adopted** (one variable each, same start, 450 updates).
+
+| 450 updates from multi_v8/latest (819.9 s) | multi_v9 (control) | multi_v12 (+ symmetric) | multi_v13 (+ symmetric, steps 0.004) |
+|---|---|---|---|
+| 7 circuits: snapshots 270 / 360 / 450 | 822.7 / 823.5 / 823.8 s | 825.9 / one DNF / 821.3 s | 819.6 / 818.3 / **817.4 s** |
+| 7 circuits: average of the three / `best.pt` | 821.5 s / - | 821.3 s / 818.9 s | 817.7 s / **816.1 s** |
+| 15 other tracks against multi_v8/latest: average | +0.12 % | -0.26 % | **-0.53 %** |
+| finished at grip 0.92, worst snapshot (15 others) | 14 | **10** | 15 |
+| last 150 updates: crashes per 100 km / noise / step size (KL) | 10.3 / 0.144 / 0.0136 | 10.0 / 0.125 / 0.0121 | 6.6 / 0.089 / 0.0054 |
+| hours for these 450 updates (v12 and v13 shared the GPU) | 1.35 | 2.12 | 2.08 |
+
+Symmetry alone made the snapshots faster on average but less reliable. With three times smaller steps every snapshot
+beat the starting driver and finished everything, and the noise fell by itself instead of growing, which is what the
+plateau paper predicts: the steps, not the noise, were too large. multi_v13/best (816.1 s) is the new best solo driver,
+3.8 s (0.46 %) faster than multi_v8/latest; with 12 h of earlier training (v9) we had found nothing better.
+
+Tests: the mirrored circuit gives the mirrored inputs, with every input block on (memory, opponents, lap memory), and the
+driver's answer is the mirror image (fails if one sign is wrong); old drivers give bit-for-bit the same answers as before;
+the noise follows its schedule. Full suite: 224 passed.
+
+**Problems & resolutions.**
+* *multi_v9 measured 825.1 s here and 826.9 s in its report.* Root cause: rounding. This driver is so close to the edge that a
+  different batch size, or one millionth more grip, changes its laps by up to 1.9 s in total; multi_v8 changes by 0.1 s.
+  The old report repeats exactly when run the same way. So part of WP72's "+7.0 s" was luck, and a twitchy driver must be
+  judged on several slightly different runs.
+* *Neighbouring snapshots of one run differ by 2-5 s.* One snapshot is not a fair judge of a training method.
+* *Symmetry is not always safer:* multi_v9 lost two circuits with it.
+* *One run stopped on purpose:* `multi_v11` (symmetric, on the noise schedule) was stopped at update 70 when the schedule brought
+  no gain, because it would have tested symmetry on top of a rejected recipe. Replaced by multi_v12.
+* *Progress bar at 0 % for a healthy run:* multi_v12/v13 are limited by updates (`--iters`), but the progress display only knew
+  hours, so it showed 0 % at update 90 and the owner thought nothing was training. Now the hours goal is estimated from the
+  speed so far (`job_info`, with a test). Also seen: a resume is silent for about 12 minutes with the GPU almost idle,
+  because it first generates the 512 circuits again on the CPU and runs a full validation. Pausing is safe but not free.
+
+**Next steps.** Training plan queued in `runs/plan.json` (held by `runs/PAUSE`; the owner starts it with `mvctl resume`):
+lane 1 `multi_v14_long` (6 h from multi_v13/best, same recipe); lane 2 `fs_v5_sym` (3 h from fs_v4/best) then
+`f1_ver_v2_sym` (4 h from f1_ver_v1/latest), both with `--symmetric --target-kl 0.004`. About 7 h in total; each run
+is evaluated by itself, `average.pt` included. Not yet known: whether small steps keep paying over 6 h, and whether they
+help the FS and F1 cars (not measured). The race bot is left as it is (symmetry did not help it race). Then safety.

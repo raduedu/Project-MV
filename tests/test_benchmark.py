@@ -116,6 +116,21 @@ def test_plan_tells_an_outside_stop_from_a_failure():
     assert not interrupted(1, "")                            # plain error exit: not an outside stop
 
 
+def test_progress_of_a_job_limited_by_updates(tmp_path, monkeypatch):
+    """WP78: a job with --iters and no --hours showed 0 % for its whole run and looked dead."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import train_plan as tp
+    monkeypatch.setattr(tp, "RUNS", tmp_path)
+    (tmp_path / "j").mkdir()
+    (tmp_path / "j" / "log.csv").write_text("iteration,decisions,hours\n90,1000,0.5\n")
+    info = tp.job_info({"name": "j", "args": ["--iters", "450"]}, {"j": 1})
+    assert info["hours_goal"] == pytest.approx(2.5) and info["progress"] == pytest.approx(0.2)
+    info = tp.job_info({"name": "j", "args": ["--hours", "2"]}, {"j": 1})      # a time budget works as before
+    assert info["hours_goal"] == 2.0 and info["progress"] == pytest.approx(0.25)
+
+
 def test_a_finished_job_is_evaluated_automatically(tmp_path, monkeypatch):
     """WP71: when a training job ends cleanly with FINISHED, the plan starts scripts/eval_suite.py for it
     (CPU only, so the next GPU job is not slowed); a paused or failed job is not evaluated."""

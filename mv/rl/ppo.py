@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass
 import torch
 import torch.nn as nn
 
-__all__ = ["PPOConfig", "ActorCritic", "RunningNorm", "PPO", "load_policy"]
+__all__ = ["PPOConfig", "ActorCritic", "RunningNorm", "PPO", "load_policy", "average_drivers"]
 
 
 @dataclass
@@ -46,6 +46,10 @@ class PPOConfig:
     hidden: tuple[int, ...] = (512, 256, 128)
     init_std: float = 0.6              # initial exploration noise on steering and pedal
     min_std: float = 0.03
+    # Look at every situation twice, once mirrored left <-> right, and average the two answers: the driver
+    # takes a left corner exactly like the same corner to the right (log WP78).  Existing drivers load as
+    # they are and were 0.2-0.4 % faster at once, with fewer laps lost on low grip.
+    symmetric: bool = False
 
 
 class RunningNorm(nn.Module):
@@ -94,14 +98,26 @@ class ActorCritic(nn.Module):
         self.critic = _mlp([num_obs, *cfg.hidden, 1], out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((num_actions,), float(torch.tensor(cfg.init_std).log())))
         self.min_log_std = float(torch.tensor(cfg.min_std).log())
+        self.symmetric = cfg.symmetric
+        if cfg.symmetric:                      # saved with the driver; PPO fills them from env.mirror_map()
+            self.register_buffer("mirror_order", torch.arange(num_obs))
+            self.register_buffer("mirror_sign", torch.ones(num_obs))
+            self.register_buffer("mirror_action", torch.tensor([-1.0, 1.0]))          # steering flips, pedal does not
+
+    def _run(self, net: nn.Module, obs: torch.Tensor, mirror_out: torch.Tensor | float = 1.0) -> torch.Tensor:
+        if not self.symmetric:
+            return net(self.obs_norm(obs))
+        both = torch.cat([obs, obs[:, self.mirror_order] * self.mirror_sign])
+        seen, mirrored = net(self.obs_norm(both)).chunk(2)
+        return 0.5 * (seen + mirrored * mirror_out)
 
     def dist(self, obs: torch.Tensor) -> torch.distributions.Normal:
-        mean = self.actor(self.obs_norm(obs))
+        mean = self._run(self.actor, obs, self.mirror_action if self.symmetric else 1.0)
         std = self.log_std.clamp(min=self.min_log_std).exp().expand_as(mean)
         return torch.distributions.Normal(mean, std)
 
     def value(self, obs: torch.Tensor) -> torch.Tensor:
-        return self.critic(self.obs_norm(obs)).squeeze(-1)
+        return self._run(self.critic, obs).squeeze(-1)
 
     @torch.no_grad()
     def act(self, obs: torch.Tensor, deterministic: bool = False) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -115,6 +131,8 @@ class PPO:
         self.env, self.cfg = env, cfg or PPOConfig()
         cfg, dev = self.cfg, env.device
         self.net = ActorCritic(env.num_obs, env.num_actions, cfg).to(dev)
+        if cfg.symmetric:
+            self.net.mirror_order, self.net.mirror_sign = env.mirror_map()
         self.opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
         self.lr = cfg.lr
         t, n = cfg.rollout_steps, env.n
@@ -263,6 +281,20 @@ class PPO:
         for g in self.opt.param_groups:
             g["lr"] = self.lr
         return ck
+
+
+def average_drivers(paths: list, out) -> None:
+    """Save the mean of the weights of several snapshots of ONE run (everything else from the last one).
+
+    PPO keeps wandering around its best point, so each snapshot is off in its own direction; the mean
+    cancels much of that: about 0.6 % faster than a typical snapshot, and more laps finished (log WP78).
+    Snapshots of different runs do not mix well."""
+    cks = [torch.load(p, map_location="cpu", weights_only=False) for p in paths]
+    mean = dict(cks[-1])
+    mean["model"] = {k: torch.stack([c["model"][k] for c in cks]).mean(0) if v.is_floating_point() else v
+                     for k, v in cks[-1]["model"].items()}
+    mean.pop("opt", None)                                   # momentum belongs to one snapshot, not to the mean
+    torch.save(mean, out)
 
 
 def load_policy(path, device="cpu") -> ActorCritic:

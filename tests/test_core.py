@@ -20,7 +20,7 @@ from mv.ac.car_import import parse_ini, parse_lut
 from mv.control.scripted import ScriptedDriver
 from mv.envs.racing_env import EnvConfig, RacingEnv
 from mv.rl.evaluate import eval_config, evaluate
-from mv.rl.ppo import PPO, PPOConfig
+from mv.rl.ppo import PPO, PPOConfig, load_policy
 from mv.sim.vehicle_sim import VehicleSim, _pacejka_bc
 from mv.track.generator import PRESETS, random_tracks
 from mv.track.track import Track, TrackBatch
@@ -596,3 +596,74 @@ def test_distillation_also_copies_the_critic(car):
     with_copy, info1 = value_error(TV())
     assert info0["value_error"] is None and info1["value_error"] is not None
     assert with_copy < 0.3 * without
+
+
+def test_final_noise_lowers_the_exploration_noise_over_the_run(tmp_path, monkeypatch):
+    """Explore, then consolidate (WP78): the noise follows the schedule, not what the driver would choose."""
+    import csv
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import train
+
+    monkeypatch.setattr(train, "ROOT", tmp_path)                       # the run folder must not land in the project
+    monkeypatch.setattr(train, "PAUSE_FLAG", tmp_path / "PAUSE")
+    monkeypatch.setattr(train, "validation_tracks", lambda *a: random_tracks(1, seed=1, cfg="circuit"))
+    monkeypatch.setattr(train, "keep_awake", lambda: None)
+    common = ["train.py", "--vehicle", "fs_generic_ev", "--preset", "fs", "--device", "cpu", "--envs", "8", "--tracks", "2",
+              "--rollout", "4", "--iters", "5", "--eval-every", "1", "--name", "t"]
+    monkeypatch.setattr(sys, "argv", [*common, "--reset-noise", "0.16", "--final-noise", "0.01"])
+    train.main()
+    noise = [float(r["std"]) for r in csv.DictReader(open(tmp_path / "runs" / "t" / "log.csv"))]
+    expected = [0.16 * (0.01 / 0.16) ** (i / 5) for i in range(5)]     # equal ratios; 0.01 is reached at the end of the budget
+    assert noise == pytest.approx(expected, rel=0.03)
+    run = tmp_path / "runs" / "t"                                      # the finished run also gets its averaged driver
+    parts = [torch.load(p, weights_only=False)["model"] for p in [*sorted(run.glob("eval_*.pt"))[-4:], run / "latest.pt"]]
+    mean = torch.load(run / "average.pt", weights_only=False)["model"]
+    key = "actor.0.weight"
+    assert not torch.equal(parts[0][key], parts[-1][key])
+    assert torch.allclose(mean[key], sum(p[key] for p in parts) / 5, atol=1e-7)
+    load_policy(run / "average.pt")
+    assert train.scheduled_noise(0.16, 0.01, 1.0) == pytest.approx(0.01)
+    monkeypatch.setattr(sys, "argv", [*common, "--final-noise", "0.01"])
+    with pytest.raises(SystemExit):                                    # no start value
+        train.main()
+
+
+def test_symmetric_driver_sees_and_drives_the_mirror_image(car, tmp_path):
+    """WP78: on a mirrored circuit every input must be the mirror image, and so must the driver's answer."""
+    tracks, mirrored = random_tracks(3, seed=4, cfg="circuit"), []
+    for t in tracks:
+        m = Track(name=t.name, xy=t.xy * [1, -1], w_left=t.w_right.copy(), w_right=t.w_left.copy(), ds=t.ds)
+        m._derive()
+        mirrored.append(m)
+    cfg = EnvConfig(history_steps=4, self_recovery=True, lap_memory=True, race_group=4, opponents=3,
+                    spawn_near_prob=1.0, vary_car=True)                            # every input block there is
+    a, b = (RacingEnv(car, TrackBatch(t, device="cpu", ds=tracks[0].ds), 32, cfg, device="cpu", seed=3)
+            for t in (tracks, mirrored))
+    a.reset(torch.arange(32)), b.reset(torch.arange(32))                           # again: now group mates exist
+    b.sim.x[:], b.sim.y[:], b.sim.yaw[:] = a.sim.x, -a.sim.y, -a.sim.yaw           # same cars, mirrored places
+    b.lat[:], b.head_err[:] = -a.lat, -a.head_err
+    b.reset_history(torch.arange(32)), a.reset_history(torch.arange(32))
+    order, sign = a.mirror_map()
+    flip = torch.tensor([-1.0, 1.0])
+    torch.manual_seed(0)
+    opponents_seen, same = 0, torch.ones(32, dtype=torch.bool)
+    for step in range(40):
+        oa, ob = a.observe(), b.observe()
+        assert torch.allclose((oa[:, order] * sign)[same], ob[same], atol=2e-3), step
+        opponents_seen += int((oa[same][:, a.obs_layout["opponents"]] != 0).any())
+        act = torch.rand(32, 2) * 0.6 - torch.tensor([0.3, 0.1])
+        done_a, done_b = a.step(act)[2:4], b.step(act * flip)[2:4]
+        done = done_a[0] | done_a[1] | done_b[0] | done_b[1]                        # a restart draws a new random place:
+        same &= ~done.view(8, 4).any(1).repeat_interleave(4)                       # stop comparing that race
+    assert same.sum() >= 8 and opponents_seen >= 30
+
+    ppo = PPO(a, PPOConfig(rollout_steps=4, epochs=1, minibatches=2, hidden=(32, 32), symmetric=True))
+    ppo.collect(), ppo.update()
+    ppo.save(tmp_path / "d.pt")
+    net = load_policy(tmp_path / "d.pt")                                           # the mirror is saved with the driver
+    obs = a.observe()
+    act, _, value = net.act(obs, deterministic=True)
+    act_m, _, value_m = net.act(obs[:, order] * sign, deterministic=True)
+    assert act.abs().max() > 1e-4
+    assert torch.allclose(act_m, act * flip, atol=1e-5) and torch.allclose(value_m, value, atol=1e-5)

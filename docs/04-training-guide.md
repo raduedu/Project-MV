@@ -34,6 +34,9 @@ driver never trains on them.
 | `--history N` | Memory: N past samples of the car state (0.12 s apart) | 8 ≈ the last second. Changes the observation size |
 | `--grip-range LOW HIGH` | Hidden tyre-grip variation per episode | Default 0.88 1.05 |
 | `--reset-noise X` / `--min-noise X` | Exploration noise at the start / its floor | For fine-tuning a converged driver: e.g. 0.1 / 0.06 |
+| `--final-noise X` | Lowers the exploration noise on a fixed schedule from `--reset-noise` to X over the run | Tried for lap time and rejected: 0.12 -> 0.03 crashed less in training but gave no faster laps (log WP78) |
+| `--target-kl X` | How much one update may change the driver (default 0.012) | 0.004 for continuing a good driver: it stops circling around its best point (log WP78) |
+| `--symmetric` | The driver looks at every situation twice, once mirrored left-right, and averages the two answers (log WP78) | Any driver; an existing one can be continued with it |
 | `--vehicle a,b,c` | One driver for several cars | Fleet is split evenly between them |
 | `--hidden 1024,1024,512` | Network size (neurons per layer) | Default 512,256,128. Bigger = more capacity; 1.7 M parameters still drive in ~1 ms on the CPU (WP30) |
 | `--teacher PATH` | Warm start by copying a trained driver (distillation), e.g. into a bigger network | Use with `--hidden`; the observation layout must match the teacher's |

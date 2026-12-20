@@ -112,7 +112,7 @@ def checkpoints() -> list[str]:
     out = []
     for run in sorted((ROOT / "runs").iterdir()):
         if run.is_dir():
-            for f in ("best.pt", "latest.pt"):
+            for f in ("best.pt", "latest.pt", "average.pt"):
                 if (run / f).is_file():
                     out.append(f"runs/{run.name}/{f}")
     return out

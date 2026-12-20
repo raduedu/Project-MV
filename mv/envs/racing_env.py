@@ -278,6 +278,28 @@ class RacingEnv:
             start += size
         assert start == self.num_obs, "observation layout out of sync with _observe()"
 
+    def mirror_map(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """How the observation changes when the world is mirrored left <-> right: ``obs[:, order] * sign``.
+
+        A left corner is a right corner seen in a mirror: sideways quantities change sign, and what was on
+        the left is now on the right.  A symmetric driver uses this (``PPOConfig.symmetric``, log WP78)."""
+        at, order, sign = self.obs_layout, torch.arange(self.num_obs), torch.ones(self.num_obs)
+        memory = at.get("history", slice(0, 0))
+        for start in (at["car"].start, *range(memory.start, memory.stop, 15)):
+            for i in (1, 2, 4, 5, 11, 12, 13):         # sideways speed, yaw rate, ay, steering, slips, last steering
+                sign[start + i] = -1.0
+        p = at["position"].start                       # place on track, room left, room right, sin and cos of heading
+        sign[p] = sign[p + 3] = -1.0
+        order[p + 1], order[p + 2] = p + 2, p + 1
+        sign[at["kappa"]] = -1.0
+        angles = self.cfg.lidar_angles_deg
+        assert all(a == -b for a, b in zip(angles, reversed(angles))), "a mirror needs the same rays on both sides"
+        order[at["lidar"]] = order[at["lidar"]].flip(0)
+        others = at.get("opponents", slice(0, 0))
+        for start in range(others.start, others.stop, 5):
+            sign[start + 2] = sign[start + 4] = -1.0   # how far to its left, angle between the cars
+        return order.to(self.device), sign.to(self.device)
+
     # ------------------------------------------------------------------------
     def _car_descriptor(self) -> torch.Tensor:
         vp, c = self.vp, self.vp.chassis
