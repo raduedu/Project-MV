@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from mv.ac.viewer_link import (MAX_SAMPLES, VIEWER_STATE_MAGIC, VIEWER_VERSION, Command, ViewerData, ViewerLink,
                                ViewerState, find_ghost, lap_arrays, viewer_layout)
@@ -107,6 +108,22 @@ def test_lap_round_trip_through_shared_memory():
         s = link.state()
         assert s["lap_id_loaded"] == lap_id and s["playing"] and abs(s["gap_s"] - 0.42) < 1e-6
         del st, d
+    finally:
+        link.close()
+
+
+def test_a_lap_longer_than_the_shared_memory_is_refused():
+    """WP77: a repaired lap can have more samples than the arrays hold; it used to overwrite the next channel."""
+    tag = "mv_viewer_test_" + uuid.uuid4().hex[:8]
+    link = ViewerLink(tag, tag + "_state")
+    try:
+        link.load(_payload(MAX_SAMPLES))                  # exactly full is fine
+        assert link.data.n_car == link.data.n_ghost == MAX_SAMPLES
+        lap_id, long = int(link.data.lap_id), _payload(MAX_SAMPLES + 1)
+        for p in (long, dict(_payload(), ghost=long["ghost"])):      # the lap too long, then only its ghost
+            with pytest.raises(ValueError, match="too long"):
+                link.load(p)
+            assert link.data.lap_id == lap_id and link.data.seq % 2 == 0      # the lap before is still intact
     finally:
         link.close()
 
@@ -260,6 +277,21 @@ def test_open_lap_in_game_starts_restarts_or_plays(tmp_path, monkeypatch):
     r = L.open_lap_in_game(payload, link, restart=True, ac_root=ac_root)
     assert link.cmds == [Command.QUIT] and r["started"] and len(started) == 2
 
+    # the game fails to start, or the lap is refused: the owner's own assists stay in force (WP77)
+    def fail(*a, **kw):
+        raise OSError("no game")
+    L.restore_owner_assists()
+    running[0] = False
+    with monkeypatch.context() as m:
+        m.setattr(L, "start_game", fail)
+        with pytest.raises(OSError):
+            L.open_lap_in_game(payload, link, ac_root=ac_root)
+    assert "DAMAGE=100" in assists.read_text() and not L.ASSISTS_BACKUP.exists()
+    link.load = fail
+    with pytest.raises(OSError):
+        L.open_lap_in_game(payload, link, ac_root=ac_root)
+    assert "DAMAGE=100" in assists.read_text() and len(started) == 2
+
 
 def test_exit_watchdog_ends_only_a_game_that_hangs_after_a_clean_exit(tmp_path):
     """A stand-in process plays the game: untouched while no clean exit is logged, ended after one."""
@@ -396,6 +428,40 @@ def test_only_the_demo_games_watchdog_restores_the_owners_assists(tmp_path, monk
     L.set_assists_owner(123456789)
     L.watch_game(123456789, 0.0, log, poll_s=0.01, max_hours=0.001)  # now it is the owner: restores
     assert "DAMAGE=100" in path.read_text() and not backup.exists() and not marker.exists()
+
+
+def test_control_panel_restores_assists_a_lost_demo_left_behind(tmp_path, monkeypatch):
+    """WP77: PC switched off during a demo = no watchdog. The next start of the panel puts the owner's file
+    back, but not while a game (perhaps a demo) is running; a locked file must not stop the panel."""
+    import mv.ac.launch as L
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import webui
+    path, running = tmp_path / "assists.ini", [True]
+    path.write_text("[ASSISTS]\nDAMAGE=100\n")
+    monkeypatch.setattr(L, "assists_ini_path", lambda: path)
+    monkeypatch.setattr(L, "ASSISTS_BACKUP", tmp_path / "assists_owner.ini")
+    monkeypatch.setattr(L, "game_running", lambda: running[0])
+    monkeypatch.setattr(webui, "PID_FILE", tmp_path / "webui.pid")
+    served = []
+
+    class Server:
+        def __init__(self, *a):
+            pass
+
+        def serve_forever(self):
+            served.append(1)
+
+    monkeypatch.setattr(webui, "ThreadingHTTPServer", Server)
+    L.apply_demo_assists()
+    webui.serve()
+    assert "DAMAGE=0" in path.read_text()                  # a game is running: hands off
+    running[0] = False
+    with monkeypatch.context() as m:
+        m.setattr(L.shutil, "copy2", lambda *a: (_ for _ in ()).throw(PermissionError("locked")))
+        webui.serve()
+    assert len(served) == 2 and L.ASSISTS_BACKUP.exists()  # still serves; the backup is kept for the next try
+    webui.serve()
+    assert "DAMAGE=100" in path.read_text() and not L.ASSISTS_BACKUP.exists()
 
 
 def test_playback_keeps_the_car_centre_inside_the_edges_and_stand_ins_steer_for_their_own_geometry():

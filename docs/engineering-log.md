@@ -2935,3 +2935,30 @@ estimates grip, softer steering gains under delay.
 **Next steps (paused by the owner, 18 Dec).** Train an FS driver with random command delay (about 3 h of GPU, through
 the plan). Later, if wanted: give the driver the line **and** speed; this changes the observation contract. Scripts
 and reports are kept locally in `runs/audit_20261218/`.
+
+## WP77 — Review of WP76: the owner's game settings always come back; laps too long for the game are refused ✅ (offline tests)
+
+**Objective.** Fix the two findings of a code review of WP76. (1) Since WP76 the demo settings really reach the
+game's `assists.ini`, so a demo that is cut off now leaves damage off and ABS forced on in the owner's own
+settings. (2) A lap over 8 minutes could be written past its place in the shared memory.
+
+**Approach.**
+* *Settings.* A demo's exit watchdog puts the owner's file back, but not if the PC shuts down or the game never
+  starts. The existing `restore_owner_assists()` is now also called when the control panel starts (only if no game
+  is running), before the race bot starts the game, and when starting the game fails.
+* *Long laps.* `ViewerLink.load` refuses a lap or ghost with more than `MAX_SAMPLES` (12 000) samples before it
+  writes anything. `open_lap_in_game` now loads the lap first, before any game setting is changed.
+
+**Verification.** Three tests, all failing on the old code and passing on the new: exactly 12 000 samples are
+accepted and 12 001 refused, for the lap and for the ghost, with the previous lap still intact; a failed start or a
+refused lap leaves the owner's assists in force; the panel restores a left-over file, leaves it alone while a game
+runs, and still starts if the file is locked. Full suite: 222 passed. Not tried in the game.
+
+**Problems & resolutions.**
+* *How a lap gets too long:* it is first cut to 12 000 samples, but repairing a gap resamples it to 25 Hz and makes
+  it longer again (560 s lap with one gap: 14 000). The longest saved lap is 198 s, so this never happened in use.
+* *Limit that stays:* settings the owner changes between a cut-off demo and the next panel start are still replaced
+  by the backup, because the file then mixes demo values with the owner's. The window is now much shorter.
+
+**Next steps.** If the FS car is to be shown on the Nordschleife (at least 9 minutes), laps over 8 minutes need a
+coarser time step or a larger block in both the Python and the Lua layout.

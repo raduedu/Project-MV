@@ -383,9 +383,12 @@ class ViewerLink:
     def load(self, payload: dict, speed: float = 1.0, loop: bool = True, play: bool = True) -> int:
         """Write a lap (from :func:`viewer_payload`) and optionally start it. Returns its lap id."""
         d = self.data
-        self._begin()
         car, ghost = payload["car"], payload["ghost"]
         n = len(car["t"])
+        longest = max(n, len(ghost["t"]) if ghost is not None else 0)
+        if longest > MAX_SAMPLES:                              # repairs can lengthen a lap after lap_arrays cut it
+            raise ValueError(f"lap too long to show: {longest} samples, the game app has room for {MAX_SAMPLES}")
+        self._begin()
         for f in _CAR_FIELDS:
             arr = getattr(d, f"car_{f}")
             buf = np.ascontiguousarray(car[f], np.float32)     # keep it: a temporary is freed before it is read

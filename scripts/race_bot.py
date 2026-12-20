@@ -88,6 +88,7 @@ def main() -> None:
         backup = launch.write_race_ini(text)
         print(f"race.ini: {args.laps}-lap race at {name}, you vs the MV Race Bot, both in {car_id} "
               f"(previous file kept as {backup})")
+        launch.restore_owner_assists()                 # left over if a demo was cut off (WP77)
         launch.start_game(ac_root)
         print("game starting - enable the 'MV Race Bot' app once you are on the grid")
 

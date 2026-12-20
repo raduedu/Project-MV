@@ -390,12 +390,16 @@ def open_lap_in_game(payload: dict, link, ghost_car: bool = False, restart: bool
     prev = dict(next((keys for n, keys in _parse_ini(old) if n == "RACE"), []))
     skin = prev.get("SKIN") if prev.get("MODEL") == car and prev.get("SKIN") in skins else (skins[0] if skins else "")
     ghost_skin = next((s for s in skins if s != skin), skin)
+    link.load(payload, speed=speed, loop=True)           # first: a refused lap must not change any game setting
     write_race_ini(build_race_ini(old, car, skin, track, layout, ghost_car=ghost_car, ghost_skin=ghost_skin), path)
     set_assists_owner("starting")                        # from here no older watchdog restores (WP56)
     apply_demo_assists()                                 # restored by this game's exit watchdog (watch_game)
-    proc = start_game(root)
+    try:
+        proc = start_game(root)
+    except Exception:
+        restore_owner_assists()                          # no game, so no watchdog will do it
+        raise
     set_assists_owner(getattr(proc, "pid", "unknown"))
-    link.load(payload, speed=speed, loop=True)
     warn = "" if steam_running() else " Steam does not seem to be running - the game needs it."
     return {"ok": True, "started": True,
             "msg": f"Starting Assetto Corsa on {where}{' (+ ghost car)' if ghost_car else ''}. "

@@ -499,6 +499,13 @@ class Handler(BaseHTTPRequestHandler):
 def serve() -> None:
     PID_FILE.write_text(str(__import__("os").getpid()))
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    from mv.ac import launch
+    try:
+        # a demo cut off by a crash or shutdown leaves its settings in the owner's assists.ini (WP77)
+        if not launch.game_running() and launch.restore_owner_assists():
+            print("your own Assetto Corsa assists were put back (a demo had not finished cleanly)")
+    except OSError as e:
+        print(f"could not put your Assetto Corsa assists back: {e}")
     try:
         httpd.serve_forever()
     finally:
