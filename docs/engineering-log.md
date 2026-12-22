@@ -3081,3 +3081,35 @@ lane 1 `multi_v14_long` (6 h from multi_v13/best, same recipe); lane 2 `fs_v5_sy
 `f1_ver_v2_sym` (4 h from f1_ver_v1/latest), both with `--symmetric --target-kl 0.004`. About 7 h in total; each run
 is evaluated by itself, `average.pt` included. Not yet known: whether small steps keep paying over 6 h, and whether they
 help the FS and F1 cars (not measured). The race bot is left as it is (symmetry did not help it race). Then safety.
+
+## WP79 — The plan stopped because drive D was full; it now waits for space instead of failing ✅
+
+**Objective.** Owner (22 Dec): the WP78 training plan "failed"; find out why and fix it.
+
+**Approach.** Read `runs/plan.log` and the runs' `.err` files, then measured drive D.
+
+**Findings.**
+* Both jobs (`multi_v14_long` at update 800, `f1_ver_v2_sym` at update 121) crashed at start-up on 22 Dec 19:13 with
+  `OSError: [Errno 28] No space left on device`, while writing `config.json` (left empty), and were marked FAILED.
+  `fs_v5_sym` had already finished on 22 Dec 00:23. The saved drivers (`latest.pt`) were intact: no training was lost.
+* Drive D had 0 bytes free. Project MV uses about 8.5 GB of it. The space was taken by a cloud-synced folder outside the
+  project: files that had been downloaded from the cloud (two videos alone 45 GB). The sync program itself was stuck
+  too: it needs 0.5 GB free to start, so it could not free anything (380 failed attempts in its log).
+
+**Resolution.**
+1. The owner chose which folders stay on the device; the rest was marked online-only. To break the deadlock, 1 GB of
+   old runs (`multi_v4_big`, `multi_v6_mid2`) was moved to drive C for a few minutes, checked file by file, and moved back
+   once the sync program had freed its space. Drive D: 0 -> 63 GB free. Nothing was deleted.
+2. `scripts/train_plan.py`: before starting or resuming a job, the plan now waits while less than 2 GB is free (one line in
+   `plan.log`), and a job that crashed with "No space left on device" stays resumable instead of FAILED. Test:
+   `test_a_full_disk_makes_the_plan_wait_not_fail`.
+3. FAILED marks removed by hand, plan restarted on 22 Dec 19:39; both jobs continue from their last save.
+
+**Verification.** Both runs train again (see the next lines of `runs/plan.log`); free space on D after the restart: 63 GB.
+
+**Problems & resolutions.** A first attempt to free one video directly through Windows (the call behind Explorer's
+"Free up space") hung, because the sync program, which must approve it, was itself blocked; it was stopped and nothing
+changed. Not done: writing `config.json` atomically (it is rewritten at every start, so an empty one heals itself).
+
+**Next steps.** When the plan finishes: compare multi_v14, fs_v5 and f1_ver_v2 with WP78; then safety.
+

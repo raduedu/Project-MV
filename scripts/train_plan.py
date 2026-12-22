@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -52,6 +53,8 @@ PAUSE_FLAG = RUNS / "PAUSE"
 SUPERVISOR_PID = RUNS / "plan_supervisor.pid"
 LOG = RUNS / "plan.log"
 EXIT_PAUSED = 3
+#: A training job needs room for its snapshots; below this it waits instead of starting (log WP79).
+MIN_FREE_BYTES = 2 * 1024 ** 3
 _PLAN_LOCK = threading.Lock()
 
 
@@ -262,6 +265,22 @@ def start_evaluation(name: str) -> None:
     say(f"evaluating {name} in the background -> runs/{name}/eval_report.md")
 
 
+def _wait_for_disk_space(k: int) -> bool:
+    """Wait while the disk with runs/ is nearly full; False if a pause came meanwhile.
+
+    Why (log WP79): on 22 Dec a sync program had filled drive D; both jobs crashed at start-up while
+    writing config.json and were marked FAILED, so the plan stopped although nothing was wrong with them."""
+    said = False
+    while shutil.disk_usage(RUNS).free < MIN_FREE_BYTES:
+        if not said:
+            say(f"lane {k + 1}: waiting - less than {MIN_FREE_BYTES / 1024 ** 3:.0f} GB free on the disk with runs/")
+            said = True
+        if PAUSE_FLAG.exists():
+            return False
+        time.sleep(60)
+    return True
+
+
 def run_lane(k: int) -> None:
     while True:
         if PAUSE_FLAG.exists():
@@ -276,6 +295,8 @@ def run_lane(k: int) -> None:
             while training_processes(name):
                 time.sleep(30)
             continue                          # re-check: finished, paused or crashed
+        if not _wait_for_disk_space(k):
+            return
         state = job_state(job)
         cmd = [sys.executable, "-u", str(ROOT / "scripts" / "train.py"), "--name", name, *job["args"]]
         if state == "resumable":
@@ -297,6 +318,9 @@ def run_lane(k: int) -> None:
             with open(err_file, "rb") as f:
                 f.seek(err_start)
                 new_errors = f.read().decode("utf-8", "replace")
+            if "No space left on device" in new_errors:   # disk full is not the driver's fault: stays resumable
+                say(f"lane {k + 1}: {name} stopped: the disk is full - it continues from its last save when space is free")
+                continue                                  # the next turn waits for space (_wait_for_disk_space)
             if interrupted(rc, new_errors):           # ended from outside: stays resumable
                 say(f"lane {k + 1}: {name} was ended from outside (exit 0x{rc & 0xFFFFFFFF:08X}, e.g. Windows "
                     f"shutting down) - it continues from its last save at the next resume")

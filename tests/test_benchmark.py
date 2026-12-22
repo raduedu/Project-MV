@@ -131,6 +131,36 @@ def test_progress_of_a_job_limited_by_updates(tmp_path, monkeypatch):
     assert info["hours_goal"] == 2.0 and info["progress"] == pytest.approx(0.25)
 
 
+def test_a_full_disk_makes_the_plan_wait_not_fail(tmp_path, monkeypatch):
+    """WP79: a job that crashed because the disk was full stays resumable, and nothing starts until there is space."""
+    import sys
+    from collections import namedtuple
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import train_plan as tp
+    monkeypatch.setattr(tp, "RUNS", tmp_path)
+    monkeypatch.setattr(tp, "PAUSE_FLAG", tmp_path / "PAUSE")
+    said = []
+    monkeypatch.setattr(tp, "say", said.append)
+    monkeypatch.setattr(tp, "training_processes", lambda name=None, max_age_s=0.0: [])
+    monkeypatch.setattr(tp, "job_state", lambda job: "resumable")
+    jobs = [{"name": "j", "args": []}]
+    monkeypatch.setattr(tp, "_next_job", lambda k: jobs.pop(0) if jobs else None)
+    Usage = namedtuple("Usage", "total used free")
+    free = iter([0, tp.MIN_FREE_BYTES])                  # full at first, then space again
+    monkeypatch.setattr(tp.shutil, "disk_usage", lambda p: Usage(1, 1, next(free, tp.MIN_FREE_BYTES)))
+    monkeypatch.setattr(tp.time, "sleep", lambda s: None)
+
+    def fake_run(cmd, **kw):
+        (tmp_path / "j.err").write_text("Traceback (most recent call last):\nOSError: [Errno 28] No space left on device\n")
+        return type("R", (), {"returncode": 1})()
+
+    monkeypatch.setattr(tp.subprocess, "run", fake_run)
+    tp.run_lane(0)
+    assert not (tmp_path / "j" / "FAILED").exists()
+    assert any("waiting" in s for s in said) and any("disk is full" in s for s in said)
+
+
 def test_a_finished_job_is_evaluated_automatically(tmp_path, monkeypatch):
     """WP71: when a training job ends cleanly with FINISHED, the plan starts scripts/eval_suite.py for it
     (CPU only, so the next GPU job is not slowed); a paused or failed job is not evaluated."""
