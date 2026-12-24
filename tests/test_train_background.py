@@ -55,6 +55,13 @@ def broken_job(*args):
     raise ValueError("this went wrong in the background")
 
 
+def lost_circuits(*args):
+    """Makes circuits as usual, but a background process cannot hand them over (Windows short of memory, WP86)."""
+    if multiprocessing.parent_process():
+        raise OSError(22, "Insufficient system resources exist")
+    return replacement_tracks(*args)
+
+
 class Inline:
     """Stand-in for the process pool: every job is done at once, in this process, while training waits."""
 
@@ -226,6 +233,16 @@ def test_an_error_in_the_background_stops_training_and_is_shown(training, monkey
     with pytest.raises(ValueError, match="went wrong in the background") as e:
         training("e", "--iters", "4", "--eval-every", "50", "--refresh-every", "2")
     assert "in broken_job" in str(e.value.__cause__)                           # the child's own traceback, for the .err file
+
+
+def test_a_lost_background_result_is_made_again_and_changes_nothing(training, tmp_path, monkeypatch, capsys):
+    options = ["--iters", "4", "--eval-every", "50", "--refresh-every", "2", "--refresh-frac", "0.4"]
+    assert training("fine", *options) == 0
+    assert "doing it again" not in capsys.readouterr().out
+    monkeypatch.setattr(train, "replacement_tracks", lost_circuits)
+    assert training("lost", *options) == 0
+    assert capsys.readouterr().out.count("doing it again") == 2
+    assert same(drivers(tmp_path / "fine"), drivers(tmp_path / "lost"))
 
 
 def test_background_processes_end_when_the_trainer_is_killed(tmp_path):

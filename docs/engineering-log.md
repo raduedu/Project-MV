@@ -3308,3 +3308,20 @@ other jobs. Alone it passes 3 times out of 3, and this change does not touch tha
 
 **Next steps.** `ab_edge_s1` and `ab_edge_s2` (450 updates each) against the control runs, same rule as WP84.
 
+## WP86 — A training run died because the laptop was overloaded; now it redoes the lost piece ✅
+
+**Objective.** `ab_lam98_s2` stopped at update 270 with `WinError 1450: Insufficient system resources`. Find out why and make it survivable.
+
+**Approach.** The error file shows where: a background process had finished its work, but Windows could not pass the result back to the trainer.
+At that moment two trainings, the full test suite (4 processes) and three analysis jobs were running. So this was overload,
+not the training setting under test, and I caused it by starting the test suite on top.
+
+**Fix.** `scripts/train.py`: if a result is lost this way, the trainer does that one job itself and continues. New circuits then come out identical,
+because the trainer still holds the random generator as it was before the job. An error in the work itself still stops the run and is shown.
+
+**Verification.** New test: a run whose background circuits are all lost ends with exactly the same drivers as an undisturbed run. The run itself was
+set back to "resumable" and continues from its save at update 270.
+
+**Limit.** The runs that were already going (`ab_ctrl_s3`, `ab_edge_s2`) still use the old code.
+**What we learned.** A test suite next to two trainings needs 20 minutes instead of 4, breaks a test that measures real time, and can end a training.
+

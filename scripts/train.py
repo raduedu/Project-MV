@@ -40,6 +40,7 @@ import time
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -197,10 +198,21 @@ def finished(job: Future) -> bool:
     return True
 
 
+def in_background(workers: ProcessPoolExecutor, work, *args) -> Future:
+    job = workers.submit(work, *args)
+    job.again = partial(work, *args)
+    return job
+
+
 def result_of(job: Future):
     """The result of a background job (waits for it).  An error in the job is raised here, with its own traceback."""
     try:
         return job.result()
+    except OSError as e:
+        # A laptop short of memory could not pass the result on and lost a run at update 270 (WinError 1450, log WP86).
+        # Both kinds of job may be done twice; if the cause is a real one, the error comes back here.
+        print(f"  background job failed ({e}): doing it again in the trainer", flush=True)
+        return job.again()
     except BrokenProcessPool:
         # The process itself was ended.  When Windows shuts down it ends programs one by one, so we are next: be
         # ended silently, because after an error message train_plan.py would mark the run FAILED (log WP58).
@@ -586,16 +598,16 @@ def main() -> None:
 
     def order_circuits(update: int) -> Future:
         """Have the circuits for the refresh after ``update`` made in the background."""
-        return workers.submit(replacement_tracks, rng, n_generated, max(int(n_generated * args.refresh_frac), 1),
-                              args.preset, f"train_{update}")
+        return in_background(workers, replacement_tracks, rng, n_generated, max(int(n_generated * args.refresh_frac), 1),
+                             args.preset, f"train_{update}")
 
     def start_validation(snapshot: Path, nth: int) -> None:
         """Have a saved driver tested in the background; with several cars, they take turns."""
         nonlocal checking
         car, hv = vps[nth % len(vps)], holdout_vps[nth % len(holdout_vps)] if holdout_vps else None
         # self-recovery runs are validated the way they race: going off is allowed, rejoining is the job
-        job = workers.submit(validate_snapshot, snapshot, car, hv, val, env_cfg, val_view, not args.self_recovery,
-                             name, record_laps)
+        job = in_background(workers, validate_snapshot, snapshot, car, hv, val, env_cfg, val_view,
+                            not args.self_recovery, name, record_laps)
         checking = job, snapshot, car, hv
 
     def finish_validation() -> None:
