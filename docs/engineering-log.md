@@ -3215,3 +3215,37 @@ takes 9-10 s when both runs use the GPU against 4.5 s alone. To be confirmed on 
 uses depends on its failed tries, so making them in parallel would change the circuits of every seed. Each run needs
 about 1.1 GB more memory. Runs limited by `--hours` now fit in more updates: compare runs by updates, not hours.
 
+## WP83 — Should we throw PPO away? Training with the simulator's exact gradient, measured ❌ (correct and precise, but no better driver)
+
+**Objective.** The owner is ready to scrap the training method if a faster one exists. The strongest candidate: PPO only learns
+from noisy rewards, but our simulator is written in PyTorch, which can calculate exactly how a small change of steering or
+pedal changes the distance covered ("differentiable simulation").
+
+**Survey.** SHAC ([Xu 2022](https://ar5iv.labs.arxiv.org/html/2204.07137)) learns far faster than PPO on tasks with many joints.
+For cars at the friction limit ([2611.09937](https://arxiv.org/abs/2611.09937)) it ties with PPO when the driver is a plain network
+like ours. [Suh et al. 2022](https://ar5iv.labs.arxiv.org/html/2202.00817): the exact gradient is wrong at sudden events, such as a crash.
+
+**Approach.** Three questions, on the CPU, all from `multi_v14_long/best`: does the gradient pass through the simulator, is it
+right, and does it make a better driver than PPO in the same time?
+
+**Verification.**
+* *Passes:* yes, after the pedal limit is bridged (zero gradient there, in about 70 % of decisions).
+* *Right:* the direction agrees with trying it out to 0.99 over 1 s and 0.93 over 4 s (1 = same direction). Over 2 s and more it explodes
+  for 1-2 % of cars, so windows of about 1 s are usable. One decision carries roughly 20 times more information than in PPO.
+* *Better driver:* no. 10 minutes each, two seeds, 768 equal starts on three circuits:
+
+| Trained with | Speed of cars that finish | Crashed |
+|---|---|---|
+| (start) | 38.38 m/s | 0.13 % |
+| PPO | -0.13 to -0.33 % | 0.00-0.13 % |
+| Exact gradient (SHAC) | 0.00 to +0.10 % | **0.91-3.12 %** |
+
+It crashes more, most likely because a crash is a sudden step which a gradient cannot see.
+
+**What we learned.** Twenty times more information did not move the driver, and neither did 360 updates of normal training on the GPU. So
+noisy learning is probably not what holds it back now. Next candidates: what the driver sees of the road, and what it explores.
+
+**Limits.** One untuned setting, two seeds, one car, no complete strict laps; PPO had 1,024 cars instead of 15,360.
+**Next steps.** Decision D-055. A mix (PPO for the risk of crashing, the gradient for speed) stays possible: about 200 lines and two GPU
+runs of 2-3 h. Try it only if better sight and exploration bring nothing.
+

@@ -684,3 +684,16 @@ supersedes it — do not edit history.*
 * **Limits.** Neither guarantees reliability: multi_v9, which drives over the limit, finished two circuits fewer with
   symmetry. Completion is still checked for every driver. The mirror assumes a car that is the same on both sides. Smaller steps
   were measured on the solo 911 driver only, over 450 updates.
+
+### D-055 — PPO stays; the project is combined, not scrapped
+
+* **Context.** The owner asked whether another method is faster or safer, and was ready to start again (WP83 and a survey of the
+  best real systems, 24 Dec).
+* **Decision.** (1) Training stays with PPO. (2) The learned driver stays for the simulator and Assetto Corsa. (3) On a real car,
+  D-053 stands: a classical controller drives, with an independent safety layer.
+* **Why.** Training with the simulator's exact gradient gave no better driver in the same time and more crashes. World models were slower
+  than model-free learning in Assetto Corsa (AssettoCorsaGym). No system we found is both the fastest and the safest; full-size autonomous race cars and
+  Formula Student teams use classical control, games and drones are won by learned drivers.
+* **What would change it.** A mix of PPO and the exact gradient that beats 815.4 s over the 7 circuits without more crashes, or a
+  model-predictive controller that beats the learned driver by 1 % and still finishes with 10 % wrong grip.
+
