@@ -13,6 +13,10 @@ What happens
 * Every ``--eval-every`` updates the driver is tested, without exploration
   noise, on validation tracks: fixed random circuits plus the imported real
   circuits listed in ``tracks/sets.yaml`` (see scripts/import_ac_track.py).
+* Testing drivers and making new circuits need the processor, not the GPU, so two
+  background processes do both while the GPU keeps training: save the driver, hand over the
+  file, collect the result when it is ready (the pattern of TorchRL's ``Evaluator``,
+  https://docs.pytorch.org/rl/stable/tutorials/evaluator.html).
 * ``--real-tracks all`` adds imported real circuits to the training pool, except
   the ones ``tracks/sets.yaml`` holds out (so "unseen real circuit" stays measured).
 * Progress is printed, written to ``runs/<name>/log.csv`` and to TensorBoard
@@ -24,10 +28,17 @@ What happens
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
+import multiprocessing
+import os
+import signal
 import sys
+import threading
 import time
+from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict
 from pathlib import Path
 
@@ -44,10 +55,10 @@ sys.path.insert(0, str(ROOT))
 from mv.envs.multi_car import MultiCarEnv  # noqa: E402
 from mv.envs.racing_env import EnvConfig, RacingEnv  # noqa: E402
 from mv.rl.evaluate import evaluate  # noqa: E402
-from mv.rl.ppo import PPO, PPOConfig, average_drivers  # noqa: E402
+from mv.rl.ppo import PPO, PPOConfig, average_drivers, load_policy  # noqa: E402
 from mv.rl.pretrain import warm_start  # noqa: E402
 from mv.control.scripted import ScriptedDriver  # noqa: E402
-from mv.track.generator import max_length_m, random_track, random_tracks  # noqa: E402
+from mv.track.generator import max_length_m, random_track, random_tracks, replacement_tracks  # noqa: E402
 from mv.track.track import Track, TrackBatch  # noqa: E402
 from mv.track.sets import narrowed, trainable_names, validation_names  # noqa: E402
 from mv.vehicle.params import find_vehicle, load_vehicle  # noqa: E402
@@ -86,24 +97,27 @@ def validation_tracks(preset: str, count: int, margin_m: float = 0.0) -> list[Tr
     return tracks
 
 
-def save_record_laps(res, tracks, vp, run_name: str, it: int, best: dict) -> None:
+def save_record_laps(res, tracks, vp, run_name: str, it: int, best: dict) -> list[str]:
     """Save the full telemetry of a lap whenever this run beats its own record on a real circuit.
+
+    Updates ``best`` and returns one line of text per new record.
 
     Only imported circuits (tracks/local) - the random validation circuits change
     meaning between presets.  Lap files go to runs/laps (see mv/laps.py) and can
     be replayed in the web interface.
     """
     from mv.laps import best_lap_time, laps_from_result, save_lap
+    news: list[str] = []
     if run_name.startswith("_"):              # throw-away test runs (e.g. _smoke_...) never write records
-        return
+        return news
+    car_files = {load_vehicle(p).name: p for p in (ROOT / "vehicles").glob("*/*.yaml")}
+    car_file = str(car_files[vp.name].relative_to(ROOT)).replace(chr(92), "/") if vp.name in car_files else ""
     for r, t in zip(res, tracks):
         if not r.finished or t.name.startswith("val_random") or r.excursions:   # records are clean laps only
             continue
         key = (vp.name, t.name)
         if key not in best:
             best[key] = best_lap_time(vp.name, t.name, run_name)
-        car_files = {load_vehicle(p).name: p for p in (ROOT / "vehicles").glob("*/*.yaml")}
-        car_file = str(car_files[vp.name].relative_to(ROOT)).replace(chr(92), "/") if vp.name in car_files else ""
         laps = laps_from_result(r, t, vp.name, run_name, "learned",
                                 f"training validation of {run_name}, update {it}", f"runs/{run_name}/eval_{it:05d}.pt",
                                 car_file=car_file)
@@ -112,8 +126,86 @@ def save_record_laps(res, tracks, vp, run_name: str, it: int, best: dict) -> Non
             if lap["meta"]["lap_time"] < best[key] - 1e-3:
                 save_lap(lap)
                 best[key] = lap["meta"]["lap_time"]
-                print(f"    new record lap for {run_name} at {t.name}: {lap['meta']['lap_time']:.3f} s (saved for replay)",
-                      flush=True)
+                news.append(f"    new record lap for {run_name} at {t.name}: {lap['meta']['lap_time']:.3f} s (saved for replay)")
+    return news
+
+
+def validate_snapshot(snapshot: Path, vp, holdout_vp, tracks: list[Track], cfg: EnvConfig, view, strict: bool,
+                      run_name: str, best: dict) -> tuple[list, list, dict, list[str]]:
+    """Test a saved driver (``eval_XXXXX.pt``) - runs in a background process while the GPU trains on.
+
+    Returns the results of the training car and of the held-out car, the record times (``best``,
+    changed here on a copy) and the news about records.  Doing it twice is harmless: a lap is only
+    saved when it beats the saved ones.
+    """
+    net = load_policy(snapshot)
+    res = evaluate(net, vp, tracks, "cpu", laps=2, cfg=cfg, record=True, blind=view, strict=strict)
+    news = save_record_laps(res, tracks, vp, run_name, int(snapshot.stem.split("_")[1]), best)
+    hres = evaluate(net, holdout_vp, tracks, "cpu", laps=2, cfg=cfg, blind=view, strict=strict) if holdout_vp else []
+    return res, hres, best, news
+
+
+def fill_validation(log_path: Path, update: int, finished: float, score: float) -> list[int]:
+    """Write a validation's result into log.csv, from the row of the tested update on.
+
+    Why: the result arrives some updates after the driver was saved.  Those rows were written with the
+    previous result; corrected, the file reads as if training had waited.  Returns the rows' decision counts.
+    """
+    with open(log_path, "r+", newline="") as f:
+        rows = list(csv.reader(f))
+        k = rows[0].index("val_finished")
+        # after a crash the file may hold some updates twice: only the rows after the LAST earlier update count
+        first = 1 + max(i for i, r in enumerate(rows) if i == 0 or int(r[0]) < update)
+        for r in rows[first:]:
+            r[k:k + 2] = f"{finished:.5g}", f"{score:.5g}"
+        f.seek(0)
+        csv.writer(f).writerows(rows)
+        f.truncate()
+    return [int(r[1]) for r in rows[first:]]
+
+
+def worker_setup() -> None:
+    """Start of every background process: leave Ctrl+C to the trainer, and never outlive it.
+
+    A process whose parent was killed (Task Manager, a crash) is not ended by Windows; it would
+    keep its memory for ever.  So a thread waits for the end of the trainer and then ends this process.
+    """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    trainer = multiprocessing.parent_process()
+    threading.Thread(target=lambda: (trainer.join(), os._exit(1)), daemon=True).start()
+
+
+@contextlib.contextmanager
+def background_stopped():
+    """End the background processes together with training: finished, paused or crashed, without waiting for them."""
+    try:
+        yield
+    finally:
+        workers = multiprocessing.active_children()
+        for p in workers:
+            p.terminate()
+        for p in workers:
+            p.join(10)
+
+
+def finished(job: Future) -> bool:
+    """Wait for a background job; False if a pause was asked for before it was ready."""
+    while not job.done():
+        if PAUSE_FLAG.exists():
+            return False
+        time.sleep(0.2)                       # short naps: Ctrl+C works in between (Windows ignores it in job.result())
+    return True
+
+
+def result_of(job: Future):
+    """The result of a background job (waits for it).  An error in the job is raised here, with its own traceback."""
+    try:
+        return job.result()
+    except BrokenProcessPool:
+        # The process itself was ended.  When Windows shuts down it ends programs one by one, so we are next: be
+        # ended silently, because after an error message train_plan.py would mark the run FAILED (log WP58).
+        time.sleep(20)
+        raise
 
 
 def load_grown(net, state: dict) -> None:
@@ -168,6 +260,7 @@ def keep_awake() -> None:
         ctypes.windll.kernel32.SetThreadExecutionState(es_continuous | es_system_required)
 
 
+@background_stopped()
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--vehicle", default="ks_porsche_911_gt3_rs",
@@ -356,7 +449,13 @@ def main() -> None:
     if args.episode_s:
         env_cfg.max_episode_s = args.episode_s
     print(f"generating {args.tracks} training circuits ({args.preset}) ...", flush=True)
-    pool = [random_track(rng, args.preset, name=f"train_{i}") for i in range(args.tracks)]
+    # One after the other in this process: how many random numbers a circuit uses up depends on how many tries it
+    # needs, so circuit 2 cannot start before circuit 1 is done - not without changing the circuits of every seed.
+    pool = []
+    for i in range(args.tracks):
+        pool.append(random_track(rng, args.preset, name=f"train_{i}"))
+        if (i + 1) % 100 == 0:
+            print(f"  {i + 1} of {args.tracks} circuits ready", flush=True)
     ds = pool[0].ds
     n_generated = len(pool)                       # ids >= n_generated are real circuits: never refreshed
     if args.real_tracks:
@@ -369,6 +468,7 @@ def main() -> None:
               f"{', '.join(names)}", flush=True)
     # reserve room for the longest circuit the generator can produce, so replacements always fit
     from mv.track.generator import PRESETS
+    print(f"building the simulator ({args.envs} cars on {args.device}) ...", flush=True)
     batch = TrackBatch(pool, device=args.device, ds=ds, min_points=int(max_length_m(args.preset) / ds) + 8)
     if len(vps) == 1:
         env = RacingEnv(vp, batch, args.envs, env_cfg, device=args.device, seed=args.seed)
@@ -377,18 +477,25 @@ def main() -> None:
         args.envs = env.n
     env.use_cuda_graph()                      # GPU: replay each step as one recorded graph (same results; WP63)
     ppo = PPO(env, ppo_cfg)
+    print("preparing the validation circuits ...", flush=True)
     val = validation_tracks(args.val_preset or args.preset.split("+")[0], args.val_tracks, args.track_margin)
     best_score, it0 = -1e9, 0
+    val_finished, val_score = "", ""          # newest validation result; empty (not NaN: the control panel cannot read it) = none yet
     if args.resume and (run / "latest.pt").is_file():
         ck = ppo.load(run / "latest.pt")
         best_score, it0 = ck.get("best_score", -1e9), ck.get("iteration", 0)
-        print(f"resumed {run / 'latest.pt'} at update {it0}, {ppo.total_steps:,} decisions")
+        if (run / "best.pt").is_file():       # after a crash best.pt can be newer than latest.pt: never replace it by a worse one
+            best = torch.load(run / "best.pt", map_location="cpu", weights_only=False)
+            best_score = max(best_score, best.get("best_score", -1e9))
+        print(f"resumed {run / 'latest.pt'} at update {it0}, {ppo.total_steps:,} decisions", flush=True)
         # the time budget (--hours) counts the whole run, not only this session
+        hours_before = 0.0
         try:
             last = (run / "log.csv").read_text().strip().splitlines()[-1].split(",")
             hours_before = float(last[2])
+            val_finished, val_score = (float(v) if v else "" for v in last[12:14])
         except Exception:
-            hours_before = 0.0
+            pass
         print(f"already trained {hours_before:.2f} h of this run", flush=True)
     else:
         hours_before = 0.0
@@ -458,17 +565,95 @@ def main() -> None:
                       "crashes_per_100km", "pace_kmh", "reward_per_step"])
 
     print(f"{' + '.join(v.name for v in vps)}: {args.envs} cars, {batch.num_tracks} circuits, obs {env.num_obs}, "
-          f"device {args.device}")
-    print(f"validation tracks: {[t.name for t in val]}")
+          f"device {args.device}", flush=True)
+    print(f"validation tracks: {[t.name for t in val]}", flush=True)
     t_start = time.time()
     it = it0
-    val_finished, val_score = float("nan"), float("nan")
     record_laps: dict[tuple[str, str], float] = {}     # (car, track) -> this run's fastest saved lap
-    n_evals = 0
     paused = False
     hours = hours_before
+
+    workers = ProcessPoolExecutor(2, multiprocessing.get_context("spawn"), worker_setup)     # one job of each kind at a time
+    checking: tuple | None = None                      # the validation in progress: (job, snapshot file, car, held-out car)
+
+    def order_circuits(update: int) -> Future:
+        """Have the circuits for the refresh after ``update`` made in the background."""
+        return workers.submit(replacement_tracks, rng, n_generated, max(int(n_generated * args.refresh_frac), 1),
+                              args.preset, f"train_{update}")
+
+    def start_validation(snapshot: Path, nth: int) -> None:
+        """Have a saved driver tested in the background; with several cars, they take turns."""
+        nonlocal checking
+        car, hv = vps[nth % len(vps)], holdout_vps[nth % len(holdout_vps)] if holdout_vps else None
+        # self-recovery runs are validated the way they race: going off is allowed, rejoining is the job
+        job = workers.submit(validate_snapshot, snapshot, car, hv, val, env_cfg, val_view, not args.self_recovery,
+                             name, record_laps)
+        checking = job, snapshot, car, hv
+
+    def finish_validation() -> None:
+        """Collect a validation (waits for it): print and log it, and keep the driver if it is the best so far."""
+        nonlocal checking, best_score, val_finished, val_score, record_laps
+        job, snapshot, car, hv = checking
+        res, hres, record_laps, news = result_of(job)
+        checking = None
+        ck = torch.load(snapshot, map_location="cpu", weights_only=False)      # the driver that was tested, not today's
+        steps = ck["total_steps"]
+        val_finished = sum(r.finished for r in res) / len(res)
+        # score: average speed over the distance covered, zero credit beyond 2 laps
+        val_score = float(np.mean([min(r.distance_m / (2 * r.length_m), 1.0) for r in res]))
+        lines = [f"  validating with {car.name}"] * (len(vps) > 1) + news
+        lines.append(f"  validation: {val_finished * 100:.0f} % of tracks completed")
+        for r in res:
+            lap = f"{r.flying_lap:7.2f} s" if r.finished else f"-- ({r.end_reason} at {r.distance_m:.0f} m)"
+            exc = f"  ({r.excursions} off-road excursion{'s' * (r.excursions != 1)})" if r.excursions else ""
+            lines.append(f"    {r.track:<22} flying lap {lap}{exc}")
+            if tb and r.finished:
+                tb.add_scalar(f"lap/{r.track}", r.flying_lap, steps)
+        if hv:                                         # a car file the driver never trained on
+            hdone = sum(r.finished for r in hres)
+            lines.append(f"  held-out car {hv.name}: {hdone}/{len(hres)} completed  " +
+                         " ".join(f"{r.track}:{r.flying_lap:.2f}" for r in hres if r.finished and not r.track.startswith("val_")))
+            if tb:
+                tb.add_scalar(f"holdout/{hv.name}", hdone / len(hres), steps)
+        # the control panel takes the next "update" line as the update that was tested, so say it here
+        lines.append(f"update {ck['iteration']:5d} | validated: result above")
+        print("\n".join(lines), flush=True)
+        for s in fill_validation(log_path, ck["iteration"], val_finished, val_score):
+            if tb:
+                tb.add_scalar("train/val_finished", val_finished, s)
+                tb.add_scalar("train/val_score", val_score, s)
+        # "best" = most validation tracks completed; among equals, the highest average
+        # speed over the completed tracks (km/h / 1000 can never outweigh one track)
+        speeds = [r.length_m / r.flying_lap * 3.6 for r in res if r.finished]
+        score = sum(r.finished for r in res) + (float(np.mean(speeds)) / 1000.0 if speeds else 0.0)
+        if score > best_score:
+            best_score = score
+            torch.save({**ck, "best_score": best_score}, run / "best.pt")
+        # Last, because it means "done": a snapshot without a score is validated again after --resume.
+        torch.save({**ck, "score": score}, snapshot.with_suffix(".tmp"))
+        with contextlib.suppress(PermissionError):     # somebody is reading the file right now: it stays without a score
+            os.replace(snapshot.with_suffix(".tmp"), snapshot)
+
+    def budget_spent() -> bool:
+        """Budgets count the whole run (a resumed run continues towards the same totals)."""
+        return ((args.iters is not None and it >= args.iters) or (args.steps is not None and ppo.total_steps >= args.steps)
+                or (args.hours is not None and hours >= args.hours))
+
+    if args.refresh_every > 0:
+        circuits = order_circuits(it0 - it0 % args.refresh_every + args.refresh_every)
+    snapshots = [p for p in sorted(run.glob("eval_[0-9]*.pt")) if int(p.stem.split("_")[1]) <= it0]     # none in a new run
+    n_evals = len(snapshots)
+    for nth, snapshot in list(enumerate(snapshots))[-2:]:                      # stopped while one ran (and one waited)?
+        if "score" not in torch.load(snapshot, map_location="cpu", weights_only=False):
+            if checking:
+                finish_validation()
+            print(f"the validation of {snapshot.name} was interrupted: doing it again in the background", flush=True)
+            start_validation(snapshot, nth)
+    # a new run also validates its first update (the starting point); a resumed one only if its last validation is missing
+    last_due = run / f"eval_{max(it0 - it0 % args.eval_every, 1):05d}.pt"
+    validate_now = it0 == 0 or not last_due.is_file()
     try:
-        while True:
+        while validate_now or not budget_spent():
             it += 1
             if args.final_noise is not None:
                 done = max(hours / args.hours if args.hours else 0.0, ppo.total_steps / args.steps if args.steps else 0.0,
@@ -480,52 +665,28 @@ def main() -> None:
 
             # ---- keep the circuits fresh -------------------------------------------------
             if args.refresh_every > 0 and it % args.refresh_every == 0:
-                k = max(int(n_generated * args.refresh_frac), 1)
-                ids = rng.choice(n_generated, size=k, replace=False)      # real circuits stay in the pool
-                for tid in ids:
-                    batch.replace(int(tid), random_track(rng, args.preset, name=f"train_{it}_{tid}"))
+                ids, fresh, rng = result_of(circuits)      # ready long ago; real circuits stay in the pool
+                for tid, t in zip(ids, fresh):
+                    batch.replace(int(tid), t)
                 env.tracks_replaced(torch.as_tensor(ids, device=env.device))
                 ppo.obs = env.observe()
+                circuits = order_circuits(it + args.refresh_every)
 
             # ---- validation -----------------------------------------------------------------
-            if it % args.eval_every == 0 or it == it0 + 1:
-                val_vp = vps[n_evals % len(vps)]          # with several cars, validate them in turn
+            if validate_now or it % args.eval_every == 0:
+                validate_now = False
+                snapshot = run / f"eval_{it:05d}.pt"
+                ppo.save(snapshot, {"iteration": it, "vehicle": args.vehicle})       # finish_validation adds the score
+                # one at a time: wait if the previous one still runs.  A pause does not wait: --resume does both
+                if checking and finished(checking[0]):
+                    finish_validation()
+                if checking:
+                    paused = True
+                else:
+                    start_validation(snapshot, n_evals)
                 n_evals += 1
-                if len(vps) > 1:
-                    print(f"  validating with {val_vp.name}", flush=True)
-                # self-recovery runs are validated the way they race: going off is allowed, rejoining is the job
-                res = evaluate(ppo.net, val_vp, val, "cpu", laps=2, cfg=env_cfg, record=True, blind=val_view,
-                               strict=not args.self_recovery)
-                save_record_laps(res, val, val_vp, name, it, record_laps)
-                val_finished = sum(r.finished for r in res) / len(res)
-                # score: average speed over the distance covered, zero credit beyond 2 laps
-                val_score = float(np.mean([min(r.distance_m / (2 * r.length_m), 1.0) for r in res]))
-                lines = []
-                for r in res:
-                    lap = f"{r.flying_lap:7.2f} s" if r.finished else f"-- ({r.end_reason} at {r.distance_m:.0f} m)"
-                    exc = f"  ({r.excursions} off-road excursion{'s' * (r.excursions != 1)})" if r.excursions else ""
-                    lines.append(f"    {r.track:<22} flying lap {lap}{exc}")
-                    if tb and r.finished:
-                        tb.add_scalar(f"lap/{r.track}", r.flying_lap, ppo.total_steps)
-                print(f"  validation: {val_finished * 100:.0f} % of tracks completed\n" + "\n".join(lines), flush=True)
-                # "best" = most validation tracks completed; among equals, the highest average
-                # speed over the completed tracks (km/h / 1000 can never outweigh one track)
-                speeds = [r.length_m / r.flying_lap * 3.6 for r in res if r.finished]
-                score = sum(r.finished for r in res) + (float(np.mean(speeds)) / 1000.0 if speeds else 0.0)
-                ppo.save(run / f"eval_{it:05d}.pt", {"iteration": it, "score": score, "vehicle": args.vehicle})
-                if holdout_vps:                  # a car file the driver never trained on
-                    hv = holdout_vps[(n_evals - 1) % len(holdout_vps)]
-                    hres = evaluate(ppo.net, hv, val, "cpu", laps=2, cfg=env_cfg, blind=val_view,
-                                    strict=not args.self_recovery)
-                    hdone = sum(r.finished for r in hres)
-                    print(f"  held-out car {hv.name}: {hdone}/{len(hres)} completed  " +
-                          " ".join(f"{r.track}:{r.flying_lap:.2f}" for r in hres if r.finished and not r.track.startswith("val_")),
-                          flush=True)
-                    if tb:
-                        tb.add_scalar(f"holdout/{hv.name}", hdone / len(hres), ppo.total_steps)
-                if score > best_score:
-                    best_score = score
-                    ppo.save(run / "best.pt", {"iteration": it, "best_score": best_score, "vehicle": args.vehicle})
+            elif checking and checking[0].done():
+                finish_validation()
 
             # ---- logging ------------------------------------------------------------------------
             hours = hours_before + (time.time() - t_start) / 3600.0
@@ -544,6 +705,8 @@ def main() -> None:
                 for k, v in zip(["ep_return", "ep_len_s", "ep_dist_m", "crash_rate", "mean_speed_kmh", "kl", "std", "lr",
                                  "value_loss", "val_finished", "val_score", "crashes_per_100km", "pace_kmh",
                                  "reward_per_step"], row[3:]):
+                    if k.startswith("val_") and (checking or v == ""):
+                        continue                       # not known yet: finish_validation adds it
                     tb.add_scalar(f"train/{k}", v, ppo.total_steps)
             if it % 10 == 0 or it == it0 + 1:
                 sps = (it - it0) * ppo_cfg.rollout_steps * args.envs / max(time.time() - t_start, 1e-6)
@@ -553,16 +716,15 @@ def main() -> None:
             if it % 25 == 0:
                 ppo.save(run / "latest.pt", {"iteration": it, "best_score": best_score, "vehicle": args.vehicle})
 
-            # budgets count the whole run (a resumed run continues towards the same totals)
-            if args.iters is not None and it >= args.iters:
+            paused = paused or (PAUSE_FLAG.exists() and not budget_spent())       # scripts/train_plan.py pause
+            if paused:
                 break
-            if args.steps is not None and ppo.total_steps >= args.steps:
-                break
-            if args.hours is not None and hours >= args.hours:
-                break
-            if PAUSE_FLAG.exists():                      # scripts/train_plan.py pause
-                paused = True
-                break
+        ppo.save(run / "latest.pt", {"iteration": it, "best_score": best_score, "vehicle": args.vehicle})   # safe before waiting
+        if checking and not paused:
+            print("training is over: waiting for the last validation ...", flush=True)
+        if checking and finished(checking[0]):
+            finish_validation()
+        paused = paused or checking is not None
     except KeyboardInterrupt:
         print("\nstopped by user - saving the current driver", flush=True)
         paused = True
@@ -575,7 +737,7 @@ def main() -> None:
     if len(snapshots) >= 5:
         average_drivers([*snapshots[-4:], run / "latest.pt"], run / "average.pt")
     (run / "FINISHED").write_text(f"update {it}, {ppo.total_steps} decisions, {hours:.2f} h\n")
-    print(f"done: {run}")
+    print(f"done: {run}", flush=True)
 
 
 if __name__ == "__main__":

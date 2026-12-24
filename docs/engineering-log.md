@@ -3179,3 +3179,39 @@ circuits, two grip levels.
 **Known bug, not fixed yet.** When a driver gets new inputs (`load_grown`: memory, opponents), their scaling never adapts, because
 the counter of the old inputs (2.6 billion) is kept. In gt3rs_v4_memory the memory inputs are 3-14 times too small.
 
+## WP82 — A training run no longer waits for its own tests ✅ (identical results on the CPU; first GPU run follows)
+
+**Objective.** A run of 450 updates took about 1.9 h, and the GPU stood still for much of it. Measured on multi_v14: 34 % of the time
+went into testing the driver on the processor, and every 10 updates training stopped for 24 s while 51 new circuits were
+made. Shorten the runs without changing what is learned.
+
+**Approach.** Survey first: TorchRL's [Evaluator](https://docs.pytorch.org/rl/stable/tutorials/evaluator.html) tests a saved
+snapshot in another process while training goes on; Stable-Baselines3 waits. We use the first pattern, with the standard library only.
+
+* **Tests in the background** (`scripts/train.py`). The snapshot is saved, a second process tests it, and the result is
+  collected when ready. `best.pt` is written from the snapshot that was tested, not from the newer driver. If the next test is
+  due before the last one is done, training waits; none is skipped. A pause does not wait: the test is repeated after the resume.
+* **Circuits in the background.** The next batch is made while the GPU trains. The random generator travels to the
+  other process and back, so every seed still gives the same circuits.
+* **Faster check that a circuit does not touch itself** (`Track.self_clearance`): it compares the lap with itself shifted, 16
+  shifts at a time, instead of building one table of all pairs of points. The numbers then stay in the processor's fast memory.
+
+**Verification.**
+
+| | Before | After |
+|---|---|---|
+| Making one circuit | 0.516 s | 0.130 s |
+| Refresh of 51 circuits | 26.3 s, training stopped | 6.6 s, in the background |
+| Training stopped per test (3 circuits) | 148-163 s | under 1 s |
+
+210 circuits of all presets, 400 candidates: no difference in the clearance. Old against new code with the same seed on the CPU: every
+driver file, `log.csv` (except the hours), the record laps and the TensorBoard values are identical. Seven new tests cover
+a pause, a stop and an error during a background test.
+
+**Expected.** About 1.3 h instead of 1.9 h with two runs side by side. Not the full 34 %, because an update
+takes 9-10 s when both runs use the GPU against 4.5 s alone. To be confirmed on the GPU.
+
+**Problems & limits.** Start-up still makes its 512 circuits one after the other (about 1 min instead of 4): how many random numbers a circuit
+uses depends on its failed tries, so making them in parallel would change the circuits of every seed. Each run needs
+about 1.1 GB more memory. Runs limited by `--hours` now fit in more updates: compare runs by updates, not hours.
+

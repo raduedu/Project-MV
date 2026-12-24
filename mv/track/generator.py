@@ -42,7 +42,7 @@ from scipy.ndimage import gaussian_filter1d
 
 from mv.track.track import Track
 
-__all__ = ["TrackGenConfig", "random_track", "random_tracks", "PRESETS", "max_length_m"]
+__all__ = ["TrackGenConfig", "random_track", "random_tracks", "replacement_tracks", "PRESETS", "max_length_m"]
 
 
 @dataclass
@@ -202,6 +202,18 @@ def random_track(rng: np.random.Generator | int | None = None, cfg: TrackGenConf
 def random_tracks(count: int, seed: int | None = None, cfg: TrackGenConfig | str = "circuit") -> list[Track]:
     rng = np.random.default_rng(seed)
     return [random_track(rng, cfg, name=f"random_{i:04d}") for i in range(count)]
+
+
+def replacement_tracks(rng: np.random.Generator, pool_size: int, count: int, preset: str,
+                       label: str) -> tuple[np.ndarray, list[Track], np.random.Generator]:
+    """Choose ``count`` places in the pool of training circuits and make a new circuit for each.
+
+    ``scripts/train.py`` runs this in a background process while the GPU trains.  That process
+    works on a COPY of the random generator, so the generator is handed back as well: the next
+    call must continue with it, otherwise every batch would hold the same circuits.
+    """
+    ids = rng.choice(pool_size, size=count, replace=False)
+    return ids, [random_track(rng, preset, name=f"{label}_{i}") for i in ids], rng
 
 
 def max_length_m(preset: str) -> float:
