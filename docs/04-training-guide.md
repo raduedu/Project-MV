@@ -32,6 +32,7 @@ driver never trains on them.
 | `--val-preset` | Generator for the random validation tracks | Keep it fixed between runs you want to compare |
 | `--init-from` | Start from an existing driver's weights | For fine-tuning on new tracks or a similar car. Also works when the new observation has extra inputs at the end (e.g. `--history`) |
 | `--history N` | Memory: N past samples of the car state (0.12 s apart) | 8 ≈ the last second. Changes the observation size |
+| `--edge-points N` | Extra inputs: N points along each track edge over the next 6 s | 30, being tested (log WP85). Changes the observation size; old drivers stay valid |
 | `--grip-range LOW HIGH` | Hidden tyre-grip variation per episode | Default 0.88 1.05 |
 | `--reset-noise X` / `--min-noise X` | Exploration noise at the start / its floor | For fine-tuning a converged driver: e.g. 0.1 / 0.06 |
 | `--final-noise X` | Lowers the exploration noise on a fixed schedule from `--reset-noise` to X over the run | Tried for lap time and rejected: 0.12 -> 0.03 crashed less in training but gave no faster laps (log WP78) |

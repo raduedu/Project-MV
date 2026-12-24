@@ -208,7 +208,7 @@ def result_of(job: Future):
         raise
 
 
-def load_grown(net, state: dict) -> None:
+def load_grown(net, state: dict, obs: torch.Tensor) -> None:
     """Load a driver's weights, allowing the new observation to have EXTRA inputs at the end.
 
     Example: adding a memory block (``--history``) appends inputs.  The first layer
@@ -216,6 +216,10 @@ def load_grown(net, state: dict) -> None:
     starts out driving exactly like the old one and learns to use the new
     inputs from there - instead of throwing away billions of decisions of
     experience.  Anything else that does not match is an error.
+
+    ``obs`` (what the cars see at the start) sets the scale of the new inputs: the old driver's
+    statistics count billions of samples, so new samples would never move them (log WP85).
+    shortcut: an input that is still 0 for every car at the start (lap memory) keeps scale 1.
     """
     own = net.state_dict()
     grown = []
@@ -231,9 +235,10 @@ def load_grown(net, state: dict) -> None:
             own[key] = w
             grown.append(key)
         elif key.startswith("obs_norm.") and old.dim() == 1 and old.shape[0] < new.shape[0]:
-            v = new.clone()
-            v[: old.shape[0]] = old
-            own[key] = v
+            extra = obs[:, old.shape[0]:]
+            spread = extra.var(0)
+            measured = extra.mean(0) if key.endswith("mean") else spread
+            own[key] = torch.cat([old, torch.where(spread > 1e-6, measured, new[old.shape[0]:])])
             grown.append(key)
         else:
             raise ValueError(f"cannot load {key}: checkpoint {tuple(old.shape)} vs network {tuple(new.shape)}")
@@ -280,6 +285,8 @@ def main() -> None:
                     help="set the exploration noise to this value at the start (e.g. 0.1 after --init-from)")
     ap.add_argument("--history", type=int, default=0,
                     help="memory: number of past car-state samples in the observation (0 = off; e.g. 8 = last ~1 s)")
+    ap.add_argument("--edge-points", type=int, default=0,
+                    help="extra inputs: this many points along each track edge over the next 6 s (0 = off; e.g. 30, log WP85)")
     ap.add_argument("--limit-seeking", action="store_true",
                     help="going off costs time (car is put back on) instead of ending the episode, the driver "
                          "remembers last lap per track section, and episodes span several laps (log WP21)")
@@ -409,6 +416,7 @@ def main() -> None:
         ppo_cfg.min_std = min(ppo_cfg.min_std, args.final_noise)       # the floor must not cut the schedule short
     if args.history:
         env_cfg.history_steps = args.history
+    env_cfg.edge_points = args.edge_points
     if args.grip_range:
         env_cfg.rand_grip = tuple(args.grip_range)
     if args.vary_cars:
@@ -501,7 +509,7 @@ def main() -> None:
         hours_before = 0.0
     if args.init_from is not None and it0 == 0:
         ck = torch.load(args.init_from, map_location=args.device, weights_only=False)
-        load_grown(ppo.net, ck["model"])
+        load_grown(ppo.net, ck["model"], ppo.obs)
         ppo.ret_norm.load_state_dict(ck["ret_norm"])
         # continue at the learning rate the driver ended with: a converged driver has very
         # little exploration noise, so a fresh (larger) rate would change it far too abruptly

@@ -8,6 +8,7 @@ so a failure points at a specific piece of the simulator.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 from pathlib import Path
 
@@ -450,6 +451,48 @@ def test_memory_holds_past_car_states(car):
         assert torch.allclose(hist[j - 1], cores[-1 - 2 * j].clamp(-5, 5), atol=1e-5)
 
 
+def test_edge_points_lie_on_the_track_edges(car):
+    """WP85: turned back into map coordinates, every point is on its edge, evenly spread over 6 s of road."""
+    tracks = TrackBatch(random_tracks(3, seed=4, cfg="circuit"))
+    env = RacingEnv(car, tracks, 16, quiet_config(edge_points=10), device="cpu", seed=1)
+    env.sim.vx[:8] = 3.0                                                            # slow cars still see 60 m
+    for view in (None, 100.0):
+        env.set_view(view)
+        p = env.observe()[:, env.obs_layout["edge_points"]].view(16, 2, 2, 10)      # car, edge, ahead/left, point
+        span = 6.0 * env.sim.vx.clamp(min=10.0)
+        dist = span[:, None] * torch.arange(1, 11) / 10
+        ahead, left = (p * span.view(-1, 1, 1, 1)).unbind(2)
+        c, s = torch.cos(env.sim.yaw).view(-1, 1, 1), torch.sin(env.sim.yaw).view(-1, 1, 1)
+        world = torch.stack([env.sim.x.view(-1, 1, 1) + ahead * c - left * s,
+                             env.sim.y.view(-1, 1, 1) + ahead * s + left * c], -1)
+        at = tracks.wrap(env.tid, env.idx[:, None] + torch.round(dist / tracks.ds).long())
+        edges = torch.stack([e[env.tid[:, None], at] for e in (tracks.left, tracks.right)], 1)
+        hidden = dist > (view or 1e9)
+        assert (world - edges).norm(dim=-1).transpose(1, 2)[~hidden].max() < 0.01
+        assert (p.permute(0, 3, 1, 2)[hidden] == 0).all() and bool(hidden.any()) == (view is not None)
+
+
+def test_a_grown_driver_drives_the_same_and_reads_the_new_inputs_at_unit_scale(car):
+    """WP85: extra inputs start with zero weight, scaled by what the cars see (not frozen at the default scale)."""
+    spec = importlib.util.spec_from_file_location("train_script", Path(__file__).parent.parent / "scripts" / "train.py")
+    train = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train)
+    small = PPOConfig(rollout_steps=8, epochs=1, minibatches=2, hidden=(32, 32), symmetric=True)
+    old, new = (PPO(RacingEnv(car, TrackBatch(random_tracks(3, seed=4, cfg="circuit")), 256, quiet_config(edge_points=k),
+                              device="cpu", seed=1), small) for k in (0, 10))
+    old.collect(), old.update()
+    old.net.obs_norm.count.fill_(2e9)                                               # a driver with billions of decisions
+    obs = new.env.observe()
+    n = old.env.num_obs
+    train.load_grown(new.net, old.net.state_dict(), obs)
+    assert torch.allclose(new.net.wish(obs), old.net.wish(obs[:, :n]), atol=1e-5)
+    assert torch.allclose(new.net.value(obs), old.net.value(obs[:, :n]), atol=1e-5)
+    scaled = new.net.obs_norm(obs)[:, n:]
+    assert 0.8 < scaled.std(0).min() and scaled.std(0).max() < 1.1
+    new.collect(), new.update()
+    assert new.net.actor[0].weight[:, n:].abs().max() > 0                           # and it starts to use them
+
+
 def test_recover_on_crash_puts_the_car_back_and_continues(car):
     cfg = quiet_config(recover_on_crash=True, max_recoveries=2)
     env = RacingEnv(car, TrackBatch([circle_track(80.0, 6.0)]), 1, cfg, device="cpu")
@@ -671,7 +714,7 @@ def test_symmetric_driver_sees_and_drives_the_mirror_image(car, tmp_path):
         m._derive()
         mirrored.append(m)
     cfg = EnvConfig(history_steps=4, self_recovery=True, lap_memory=True, race_group=4, opponents=3,
-                    spawn_near_prob=1.0, vary_car=True)                            # every input block there is
+                    spawn_near_prob=1.0, vary_car=True, edge_points=5)             # every input block there is
     a, b = (RacingEnv(car, TrackBatch(t, device="cpu", ds=tracks[0].ds), 32, cfg, device="cpu", seed=3)
             for t in (tracks, mirrored))
     a.reset(torch.arange(32)), b.reset(torch.arange(32))                           # again: now group mates exist

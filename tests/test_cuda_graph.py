@@ -42,7 +42,7 @@ def _same_run(make, steps: int = 150):
 @pytest.mark.parametrize("mode", ["self_recovery", "limit_seeking", "racing"])
 def test_graph_step_matches_normal_step(car, mode):  # noqa: F811
     tracks = TrackBatch(random_tracks(3, seed=4, cfg="mixed"), device="cuda", ds=1.0)
-    cfg = replace(EnvConfig(), history_steps=4, lap_memory=True, max_episode_s=1.5, blind_prob=0.5,
+    cfg = replace(EnvConfig(), history_steps=4, lap_memory=True, edge_points=8, max_episode_s=1.5, blind_prob=0.5,
                   blind_horizon_m=(40.0, 150.0), steer_filter_s=0.03)
     if mode == "self_recovery":
         cfg = replace(cfg, self_recovery=True, own_map=True, recovery_start_prob=0.3)

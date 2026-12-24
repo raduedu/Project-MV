@@ -3276,6 +3276,35 @@ and their average are judged on 22 circuits. Rule fixed beforehand: an option co
 control stayed at 0.41. At update 180 one step was 18 times larger than intended (KL 0.072, target 0.004), crashes rose from 5 to 50 and later 180 per
 100 km, and it never recovered. Likely cause, not proven: PPO's formula treats the noise of every decision as independent. With drifting noise
 the car's state already contains the earlier noise, so the driver learns from a wrong signal. Its second run was stopped after a few minutes.
+*What the literature says* ([Hollenstein et al. 2023](https://ar5iv.labs.arxiv.org/html/2312.11091), read only after the run; it should have been
+read before): for PPO they recommend 0.5; 1 was clearly worse than the best setting on 9 of 16 tasks.
 
 **Next steps.** Second seed for `--lam 0.98` and a third control with the new code. `--noise-beta 1` must not be used for fine-tuning.
+
+## WP85 — Let the driver see the road ahead as points along the track edges 🕓 (built and tested; two GPU runs queued)
+
+**Objective.** Three facts point at what the driver sees: more training no longer helps (WP81, WP84), a far better learning signal did not
+help either (WP83), and the largest loss is the line (WP74). The preview gives only the *tightest curvature* of each stretch, so where
+the apex lies and how two corners follow each other is lost.
+
+**Survey.** GT Sophy ([Wurman et al. 2022](https://www.cs.utexas.edu/~pstone/Papers/bib2html-links/nature22.pdf), Fig. 2b) compared ways of
+showing the road, lap time on one circuit: track points together with the other inputs 114.47 s, points alone 115.72 s, *lidar and
+curvature* 117.11 s. The last one is close to what our driver has. They use 60 points per line over the next 6 s, in the car's own view. (Numbers
+read from the text of the PDF, not from the drawing.) Their drivers were trained from scratch; ours only continues.
+
+**Approach.** New option `edge_points` (`train.py --edge-points 30`): the left and right edge as points over the next 6 s at the present speed.
+The distances are divided by the length of those 6 s, so a corner looks alike at every speed. The centre line is left out, as it lies halfway
+between the edges. The inputs are appended with zero weight: existing drivers stay valid and the grown driver starts out identical.
+
+**Problems & resolutions.** *New inputs were scaled wrongly when a driver grows* (`load_grown`, `scripts/train.py`). The input scaling counts all samples
+ever seen, over 2 billion, so new inputs kept their default scale for good and arrived 3-14 times too small. Now the scale is measured on what the cars
+see at the start. This also affected the earlier runs that added memory or opponents. Lap memory is still 0 at the start, so it keeps the
+default scale.
+
+**Verification.** New tests: turned back into map coordinates, every point lies within 1 cm of its edge; the grown driver gives the same answers as
+the old one; new inputs arrive at unit scale; the mirrored car sees the mirrored points; normal and recorded GPU steps agree.
+Full suite: 259 of 260 passed; the last one (`test_step_runs_at_fixed_rate`) measures real time and failed while the processor was overloaded by
+other jobs. Alone it passes 3 times out of 3, and this change does not touch that code.
+
+**Next steps.** `ab_edge_s1` and `ab_edge_s2` (450 updates each) against the control runs, same rule as WP84.
 

@@ -79,6 +79,7 @@ topic. Where a term has a symbol in the code it is given in `code font`.
 | Lateral offset `lat` | How far the car is to the left (+) or right (−) of the centre line. |
 | Heading error | Angle between the car's direction and the track's direction. |
 | Track preview / lookahead | Curvature and width of the track at set distances ahead. |
+| Track-edge points | The left and right track edge ahead given to the driver as a row of points in its own view, like the lines on a map. Shows where an apex is and how two corners follow each other (WP85). |
 | Blind lap | A lap with the preview cut to sensor range, as on a first lap of an unknown track. |
 | Lidar | A sensor that measures distance along rays. Here: distance to the track edge along 19 directions. |
 | Track limits | The rule for how far off the track a car may go. Here (strict): no part of the body over the edge. |

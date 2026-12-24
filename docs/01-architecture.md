@@ -132,6 +132,7 @@ SLAM.
 | memory (optional) | 15 × N | the car-state block and previous action at N earlier moments (`history_steps`, `history_every`) | the driver's own recent past |
 | lap memory (optional) | 3 × 23 | per preview stretch: last lap's slowest speed, highest grip use (3 = went off), known? (`lap_memory`, WP21) | the driver's own last lap |
 | opponents (optional) | 5 × K | the K nearest other cars within the sensor range ahead / 30 m behind: seen, gap along the track, lateral offset, speed difference, relative angle (`opponents`, race bot WP64) | lidar / radar object tracking; in the game the other cars' positions |
+| track-edge points (optional) | 4 × P | P points along the left and P along the right track edge, evenly spaced over the next 6 s at the present speed: metres ahead and metres to the left of the car, divided by the length of those 6 s (`edge_points`, WP85) | track map; zeroed beyond the sensor horizon |
 
 With the **own map** (`own_map`, WP62) the track-preview and horizon blocks also show stretches the
 sensors have already seen beyond their range - no new inputs. Optional blocks are appended at the end,

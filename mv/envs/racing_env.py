@@ -29,6 +29,8 @@ track preview ("map")   tightest curvature and narrowest width of the track
                         first lap on an unknown track.
 lidar                   distance to the track edge along 19 rays fanned
                         over the front 180 degrees, up to 150 m
+track-edge points       (option) the left and right edge as points in the
+                        car's own frame, over the next 6 s of road
 car descriptor          a few numbers describing the car (mass, power to
                         weight, grip, downforce, ...) so one driver can
                         adapt its style to different cars
@@ -52,6 +54,8 @@ from mv.vehicle.params import G, VehicleParams
 from mv.vehicle.summary import top_speed, unit_peak_power_kw
 
 __all__ = ["EnvConfig", "RacingEnv"]
+
+EDGE_SPAN_S = 6.0        # the track-edge points reach as far as the car travels in this time (as in GT Sophy)
 
 
 @dataclass
@@ -144,6 +148,11 @@ class EnvConfig:
     # shows the remembered shape beyond the sensor range (and the horizon input grows to match).  Nothing is
     # added to the observation: a remembered stretch looks exactly like one seen with a long preview.
     own_map: bool = False
+    # --- track-edge points (engineering log WP85) ---
+    # The preview above keeps only the tightest curvature of each stretch, so WHERE the apex is and how two
+    # corners follow each other gets lost.  This adds the edges themselves: this many points per edge (0 = off),
+    # evenly spaced over the next 6 s at the present speed, in the car's frame, divided by that distance.
+    edge_points: int = 0
     # --- racing others (race bot stage 4, engineering log WP64) ---
     # Cars run in groups of race_group on the same circuit (self-play: every car is the same driver).  A
     # restarted car is placed close to a group mate, so they meet often.  Cars collide (simple impulse
@@ -272,6 +281,8 @@ class RacingEnv:
             sizes.append(("lap_memory", 3 * len(cfg.lookahead_m)))
         if cfg.opponents > 0:
             sizes.append(("opponents", 5 * cfg.opponents))
+        if cfg.edge_points:                              # left ahead, left sideways, right ahead, right sideways
+            sizes.append(("edge_points", 4 * cfg.edge_points))
         self.obs_layout, start = {}, 0
         for key, size in sizes:
             self.obs_layout[key] = slice(start, start + size)
@@ -298,6 +309,10 @@ class RacingEnv:
         others = at.get("opponents", slice(0, 0))
         for start in range(others.start, others.stop, 5):
             sign[start + 2] = sign[start + 4] = -1.0   # how far to its left, angle between the cars
+        if self.cfg.edge_points:                       # the left edge becomes the right one, sideways changes sign
+            e, k = at["edge_points"], self.cfg.edge_points
+            order[e] = order[e].roll(2 * k)
+            sign[e.start + k:e.start + 2 * k] = sign[e.start + 3 * k:e.stop] = -1.0
         return order.to(self.device), sign.to(self.device)
 
     # ------------------------------------------------------------------------
@@ -668,21 +683,22 @@ class RacingEnv:
         self.w_left, self.w_right = tr.w_left[self.tid, new_idx], tr.w_right[self.tid, new_idx]
         return progress
 
+    def _to_car_frame(self, ids: torch.Tensor, p: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Map points ``p`` (cars, points, 2) as seen from each car: metres ahead and metres to its left."""
+        sim = self.sim
+        dx, dy = p[..., 0] - sim.x[ids][:, None], p[..., 1] - sim.y[ids][:, None]
+        c, s = torch.cos(sim.yaw[ids])[:, None], torch.sin(sim.yaw[ids])[:, None]
+        return dx * c + dy * s, -dx * s + dy * c
+
     def _lidar(self, ids: torch.Tensor) -> torch.Tensor:
         """Distance to the track edges along each ray, shape (len(ids), rays)."""
-        tr, sim, rng = self.tracks, self.sim, self.cfg.lidar_range_m
+        tr, rng = self.tracks, self.cfg.lidar_range_m
         car_range = self.lidar_range[ids][:, None]                                       # (n, 1) sensor range per car
         tid = self.tid[ids]
         widx = tr.wrap(tid, self.idx[ids][:, None] + self.lidar_off[None])               # (n, P)
         left, right = tr.left[tid[:, None], widx], tr.right[tid[:, None], widx]          # (n, P, 2)
-
-        def to_car_frame(p: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-            dx, dy = p[..., 0] - sim.x[ids][:, None], p[..., 1] - sim.y[ids][:, None]
-            c, s = torch.cos(sim.yaw[ids])[:, None], torch.sin(sim.yaw[ids])[:, None]
-            return dx * c + dy * s, -dx * s + dy * c
-
-        lx, ly = to_car_frame(left)
-        rx, ry = to_car_frame(right)
+        lx, ly = self._to_car_frame(ids, left)
+        rx, ry = self._to_car_frame(ids, right)
         ax = torch.cat([lx[:, :-1], rx[:, :-1]], 1)                                      # segment start (n, S)
         ay = torch.cat([ly[:, :-1], ry[:, :-1]], 1)
         ex = torch.cat([lx[:, 1:], rx[:, 1:]], 1) - ax                                   # segment direction
@@ -761,6 +777,13 @@ class RacingEnv:
             parts += [torch.where(any_known, v_min / 50.0, torch.zeros_like(v_min)), u_max, any_known.float()]
         if cfg.opponents > 0:
             parts.append(self._opponents(ids))
+        if cfg.edge_points:
+            span = EDGE_SPAN_S * self.sim.vx[ids].clamp(min=10.0)[:, None]            # metres; 60 m at walking pace
+            dist = span * torch.arange(1, cfg.edge_points + 1, device=self.device) / cfg.edge_points
+            at = tr.wrap(tid, self.idx[ids][:, None] + torch.round(dist / tr.ds).long())
+            shown = (dist <= view[:, None]) / span                                    # 0 beyond what the car can see
+            for edge in (tr.left, tr.right):
+                parts += [m * shown for m in self._to_car_frame(ids, edge[tid[:, None], at])]
         obs = torch.cat(parts, 1)
         return obs.clamp(-cfg.obs_clip, cfg.obs_clip)
 
