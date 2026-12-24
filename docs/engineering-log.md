@@ -3113,3 +3113,28 @@ changed. Not done: writing `config.json` atomically (it is rewritten at every st
 
 **Next steps.** When the plan finishes: compare multi_v14, fs_v5 and f1_ver_v2 with WP78; then safety.
 
+## WP80 — The control panel obeyed any web page; now it only answers its own ✅
+
+**Objective.** Known weakness: the panel (`scripts/webui.py`) never checked who was asking. Any page open in the owner's
+browser could send it commands (pause the training, change the plan, start the game viewer), because the browser runs on the
+same laptop as the panel.
+
+**Approach.** Survey first: OWASP's [CSRF prevention cheat
+sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) and NCC Group on
+[DNS rebinding](https://github.com/nccgroup/singularity/wiki/Preventing-DNS-Rebinding-Attacks). A bad page can choose its own
+text, but not what the browser itself writes in a request. So one gate in front of every request (`Handler._refusal`) checks
+the address (Host), the sending page (Origin, Sec-Fetch-Site) and that commands are JSON. Everything else gets a 403 with the
+reason. Local tools without an Origin still work: they could edit `runs/plan.json` directly anyway.
+
+**Also found and fixed.**
+* A file or lap address containing `//server/...` made Windows contact that computer, which can expose the Windows login
+  hash. Paths are now checked as text before any file access (`/files/`, and `load_lap` for all its callers).
+* `/files/` also accepted sibling folders whose name starts with `runs` or `docs`.
+* A game folder with a `'` in its name could run code in the panel; names are now passed as data (three buttons).
+
+**Verification.** `tests/test_webui.py` starts the real server with stand-ins for every command; 18 of the first 22 checks fail on the old
+code. All 1,555 saved laps still load by their key. Live after the restart: own page 200, phone address 200, foreign Origin,
+Host and Sec-Fetch-Site 403. Full suite: 249 passed.
+
+**Not done.** No login: every device on the owner's own Tailscale network still has full control. Not tried on a real phone.
+

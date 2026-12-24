@@ -158,12 +158,17 @@ def list_laps(include_examples: bool = True) -> list[dict]:
     return out
 
 
+KEY_RE = re.compile(r"(local|example):[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*")      # the keys save_lap can make
+
+
 def load_lap(key: str) -> dict:
     """Load a lap by the ``key`` given by :func:`list_laps` (``local:...`` or ``example:...``)."""
+    # checked as text, before any file access: a key with "//server/..." would make Windows log in to that server
+    if not KEY_RE.fullmatch(key):
+        raise ValueError("bad lap key")
     origin, lap_id = key.split(":", 1)
-    root = EXAMPLE_DIR if origin == "example" else LAP_DIR
-    path = (root / f"{lap_id}.json").resolve()
-    if not str(path).startswith(str(root.resolve())) or not path.is_file():
+    path = (EXAMPLE_DIR if origin == "example" else LAP_DIR) / f"{lap_id}.json"
+    if not path.is_file():
         raise FileNotFoundError(key)
     return json.loads(path.read_text())
 

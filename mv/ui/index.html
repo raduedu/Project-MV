@@ -410,7 +410,7 @@ function splitCars(list) {           // -> {fav: [...], groups: [[category, [...
   if (rest.length) groups.push(["other", rest]);
   return {fav, groups};
 }
-const starBtn = (id, on) => `<button type="button" class="star ${on ? "on" : ""}" title="${on ? "Remove from favourites" : "Add to favourites"}" onclick="event.preventDefault();event.stopPropagation();toggleFav('${esc(id)}',${!on})">${on ? "&#9733;" : "&#9734;"}</button>`;
+const starBtn = (id, on) => `<button type="button" class="star ${on ? "on" : ""}" title="${on ? "Remove from favourites" : "Add to favourites"}" onclick="event.preventDefault();event.stopPropagation();toggleFav(${esc(JSON.stringify(id))},${!on})">${on ? "&#9733;" : "&#9734;"}</button>`;
 const warnMark = c => (c.status === "suspicious" || c.status === "failed") ? `<span class="warnmark" title="${esc(c.status + ": " + (c.reasons || []).join("; "))}">&#9888;</span>` : "";
 const catHead = (k, n) => `<div class="cathead">${esc(catLabel(k))} (${n})${isRacing(k) ? ' <span class="racing">racing</span>' : ""}</div>`;
 function foldHTML(key, n, inner, open) {
@@ -500,7 +500,7 @@ function drawAC() {
       : c.imported ? '<span class="state done">imported</span>' : "";
     return `<tr><td>${starBtn(c.id, c.favourite)}${esc(c.title)}<div class="hint">${esc(c.id)}${c.status === "suspicious" || c.status === "failed" ? " - " + why : ""}</div></td>
      <td style="text-align:right;white-space:nowrap">${badge}
-     ${c.available ? `<button class="b s" onclick="act('/api/import/car',{car:'${esc(c.id)}'}).then(()=>reloadAC(6000))">${c.imported ? "re-import" : "import"}</button>` : ""}</td></tr>`;
+     ${c.available ? `<button class="b s" onclick="act('/api/import/car',{car:${esc(JSON.stringify(c.id))}}).then(()=>reloadAC(6000))">${c.imported ? "re-import" : "import"}</button>` : ""}</td></tr>`;
   };
   const {fav, groups} = splitCars(cars);
   const n = groups.reduce((a, g) => a + g[1].length, 0);
@@ -511,7 +511,7 @@ function drawAC() {
   $("#tracklist").innerHTML = ac.tracks.filter(t => t.toLowerCase().includes(tq)).map(t => {
     const stem = t.includes(":") ? t.replace(":", "__") : t;
     return `<tr><td>${esc(t)}</td><td style="text-align:right">${haveT.has(stem) ? '<span class="state done">imported</span> ' : ""}
-     <button class="b s" onclick="act('/api/import/track',{track:'${t}'}).then(()=>setTimeout(()=>{loadOptions().then(drawAC)},6000))">${haveT.has(stem) ? "re-import" : "import"}</button></td></tr>`;
+     <button class="b s" onclick="act('/api/import/track',{track:${esc(JSON.stringify(t))}}).then(()=>setTimeout(()=>{loadOptions().then(drawAC)},6000))">${haveT.has(stem) ? "re-import" : "import"}</button></td></tr>`;
   }).join("");
 }
 $("#carq").oninput = drawAC; $("#trackq").oninput = drawAC;

@@ -9,7 +9,9 @@
 Design notes
 ------------
 * Only the Python standard library: nothing to install.
-* Listens on 127.0.0.1 only - nothing outside this laptop can reach it.
+* Listens on 127.0.0.1 only - nothing outside this laptop can reach it.  Web
+  pages opened in the browser ON this laptop still could, so every request is
+  checked first (``Handler._refusal``).
 * The server runs as its own background process: closing the browser tab
   changes nothing.  Training does not depend on the server at all (it is run
   by the plan supervisor, ``scripts/train_plan.py``), so stopping the server
@@ -21,6 +23,7 @@ Design notes
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -43,6 +46,9 @@ TASKS = ROOT / "runs" / "ui_tasks"
 PID_FILE = ROOT / "runs" / "webui.pid"
 PY = sys.executable
 NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
+#: The panel's own addresses: this laptop, and its name on the owner's Tailscale network ("mvctl remote").
+#: Only Tailscale hands out names under ts.net, so nobody else can point one at this laptop.
+HOST_RE = re.compile(r"(127\.0\.0\.1|localhost|[a-z0-9\-]+\.[a-z0-9\-]+\.ts\.net)(:\d+)?", re.IGNORECASE)
 PRESETS = ["complex+complex+gp", "complex", "mixed+gp", "mixed", "gp", "circuit", "fs+fs_segments", "fs_segments", "fs"]
 
 _tasks: dict[str, dict] = {}            # task id -> {"proc": Popen, ...}  (this server's tasks)
@@ -428,6 +434,52 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code: int = 200) -> None:
         self._send(code, json.dumps(obj).encode(), "application/json")
 
+    def _refusal(self) -> str | None:
+        """Why this request must not be answered; None if it is fine.
+
+        Any web page open in the owner's browser can send requests to 127.0.0.1, because the browser runs
+        on this laptop.  Without a check, a bad page could pause the training or start the game.  A page can
+        choose its own text, but not what the browser itself writes in the request: we rely on that.
+
+        * Host = the address the browser believes it is talking to.  In "DNS rebinding" a bad site makes its
+          own name point to 127.0.0.1, and the browser then lets it read our answers.  Host still shows the
+          bad site's name.
+        * Origin = the page that sent the request.  Browsers always add it to a POST.  So a POST without it
+          comes from a program on this laptop (curl, Python), which we allow: such a program could edit
+          runs/plan.json directly, so refusing it would protect nothing.
+        * Sec-Fetch-Site = the browser's own verdict.  It also covers GET requests, which often have no
+          Origin.  A plain link to the panel's front page stays allowed: it only shows the page to the owner.
+          Inside a frame it is refused, or a bad page could trick the owner into clicking our buttons.
+        * JSON only: a browser asks us for permission before it sends JSON to another site, and we never
+          give it.  Plain text and forms are sent without asking.
+
+        Sources: OWASP "Cross-Site Request Forgery Prevention Cheat Sheet"; NCC Group Singularity wiki,
+        "Preventing DNS Rebinding Attacks".
+        """
+        h = self.headers
+        host = h.get("Host", "")
+        if not HOST_RE.fullmatch(host):
+            return f"refused: this is not the panel's address - open http://{HOST}:{PORT}"
+        if h.get("Origin") not in (None, f"http://{host}", f"https://{host}"):
+            return "refused: sent by another web page"
+        front_page = self.command == "GET" and self.path in ("/", "/index.html") and h.get("Sec-Fetch-Dest") == "document"
+        if h.get("Sec-Fetch-Site") in ("cross-site", "same-site") and not front_page:
+            return "refused: sent by another web page"
+        if self.command == "POST" and h.get_content_type() != "application/json":
+            return "refused: commands need the header Content-Type: application/json"
+        return None
+
+    def parse_request(self) -> bool:
+        """The standard library calls this before every do_GET/do_POST: one gate that no command can miss."""
+        if not super().parse_request():
+            return False
+        why = self._refusal()
+        if why:
+            # Windows can drop our answer if the body was never read; the limit stops a huge body filling the memory
+            self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 65536))
+            self._json({"ok": False, "msg": why}, 403)
+        return why is None
+
     def do_GET(self):
         u = urlparse(self.path)
         p = u.path
@@ -475,9 +527,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if p.startswith("/files/"):
                 rel = unquote(p[len("/files/"):])
-                f = (ROOT / rel).resolve()
-                allowed = (ROOT / "runs").resolve(), (ROOT / "docs").resolve()
-                if not any(str(f).startswith(str(a)) for a in allowed) or not f.is_file():
+                # normpath only edits the text; resolve() would contact the server in a "//server/..." path
+                f = Path(os.path.normpath(ROOT / rel))
+                if not any(f.is_relative_to(ROOT / d) for d in ("runs", "docs")) or not f.is_file():
                     return self._send(404, b"not found", "text/plain")
                 ctype = {".png": "image/png", ".gif": "image/gif", ".csv": "text/csv", ".json": "application/json",
                          ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8"}.get(
