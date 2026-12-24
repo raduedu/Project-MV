@@ -262,6 +262,14 @@ def main() -> None:
     ap.add_argument("--target-kl", type=float, default=None,
                     help="how much one update may change the driver (default 0.012); smaller = it wanders less around "
                          "its best point but learns more slowly (log WP78)")
+    ap.add_argument("--lam", type=float, default=None,
+                    help="how far ahead real rewards are trusted before the critic's guess takes over (default 0.95: "
+                         "~0.7 s; 0.98: ~1.6 s)")
+    ap.add_argument("--mean-bound", type=float, default=0.0,
+                    help="keep the wished steering and pedal within about this value (1.1), so that noise can still "
+                         "try a small lift at full throttle (default 0 = off; log WP81)")
+    ap.add_argument("--noise-beta", type=float, default=0.0,
+                    help="exploration noise with a memory: 0 = white (default), 1 = pink (log WP81)")
     ap.add_argument("--kl-stop", type=float, default=0.0,
                     help="end a PPO update early once it changed the driver by more than this many times "
                          "the target (e.g. 4); protects a good driver from one oversized step")
@@ -293,6 +301,9 @@ def main() -> None:
         ppo_cfg.hidden = tuple(int(x) for x in args.hidden.split(","))
     if args.target_kl:
         ppo_cfg.target_kl = args.target_kl
+    if args.lam:
+        ppo_cfg.lam = args.lam
+    ppo_cfg.mean_bound, ppo_cfg.noise_beta = args.mean_bound, args.noise_beta
     if args.kl_stop:
         ppo_cfg.kl_stop = args.kl_stop
     if args.rollout:

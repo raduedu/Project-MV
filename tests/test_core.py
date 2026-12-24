@@ -629,6 +629,40 @@ def test_final_noise_lowers_the_exploration_noise_over_the_run(tmp_path, monkeyp
         train.main()
 
 
+def test_noise_with_a_memory_keeps_its_size_but_changes_slowly():
+    """WP81: PPO's formulas need spread 1 at every decision; only the link between decisions may change."""
+    from mv.rl.ppo import coloured_noise
+    torch.manual_seed(0)
+    white, pink = (coloured_noise(beta, 1024, (400, 2), "cpu") for beta in (0.0, 1.0))
+    for noise in (white, pink):
+        assert noise.shape == (1024, 400, 2)
+        assert abs(float(noise.mean())) < 0.02 and abs(float(noise.std()) - 1) < 0.02
+        assert abs(float(noise[0].std()) - 1) < 0.08 and abs(float(noise[500].std()) - 1) < 0.08
+    link = lambda x: float((x[1:] * x[:-1]).mean())
+    assert abs(link(white)) < 0.02 and link(pink) > 0.6
+
+
+def test_a_bounded_wish_drives_the_same_but_explores_again(car):
+    """WP81: a pedal wish of 2.9 is full throttle, and noise never reaches a small lift.  With the bound it does."""
+    track = random_tracks(1, seed=4, cfg="circuit")[0]
+    env = RacingEnv(car, TrackBatch([track], device="cpu", ds=track.ds), 64, EnvConfig(), device="cpu", seed=3)
+    torch.manual_seed(0)
+    free, bound = (PPO(env, PPOConfig(rollout_steps=8, epochs=5, minibatches=2, hidden=(32, 32), init_std=0.15, lr=1e-3,
+                                      mean_bound=b, noise_beta=1.0)) for b in (0.0, 1.1))
+    with torch.no_grad():
+        free.net.actor[-1].bias[1] = 2.9
+    bound.net.load_state_dict(free.net.state_dict())
+    obs = env.observe()
+    limits = lambda action: action.clamp(-1, 1)                                    # what the environment does
+    assert torch.equal(limits(free.net.act(obs, True)[0]), limits(bound.net.act(obs, True)[0]))
+    lifts = lambda ppo: float((ppo.net.act(obs.repeat(20, 1))[0][:, 1] < 1).float().mean())
+    assert lifts(free) == 0.0 and lifts(bound) > 0.15
+    for ppo in (free, bound):
+        for _ in range(8):
+            ppo.collect(), ppo.update()
+    wish = lambda ppo: float(ppo.net.wish(obs)[:, 1].mean())
+    assert wish(bound) < 2.7 < 2.8 < wish(free)                                    # and the wish comes back
+
 def test_symmetric_driver_sees_and_drives_the_mirror_image(car, tmp_path):
     """WP78: on a mirrored circuit every input must be the mirror image, and so must the driver's answer."""
     tracks, mirrored = random_tracks(3, seed=4, cfg="circuit"), []

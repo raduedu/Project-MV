@@ -50,6 +50,16 @@ class PPOConfig:
     # takes a left corner exactly like the same corner to the right (log WP78).  Existing drivers load as
     # they are and were 0.2-0.4 % faster at once, with fewer laps lost on low grip.
     symmetric: bool = False
+    # The environment cuts commands off at -1 and 1, so "pedal 2.9" and "pedal 1" are the same full throttle.
+    # Nothing then stops the driver's wish from drifting to 2.9, where the exploration noise can no longer reach
+    # a small lift: it stops learning where to brake.  With a bound (1.1 is common, e.g. rl_games), noise is added
+    # to the wish cut off at the bound, and the wish itself is pulled back to it.  0 = off (log WP81).
+    mean_bound: float = 0.0
+    bound_coef: float = 0.1             # 0.01 was too weak to pull anything back in a short test
+    # Exploration noise with a memory: 0 = a new random number every decision (white); 1 = pink, which also drifts
+    # slowly.  A small offset held for a whole corner tries out "a bit more speed here"; white noise averages
+    # itself out before the car reacts (Eberhard 2023, Hollenstein 2024; log WP81).
+    noise_beta: float = 0.0
 
 
 class RunningNorm(nn.Module):
@@ -75,6 +85,16 @@ class RunningNorm(nn.Module):
         return ((x - self.mean) / torch.sqrt(self.var + 1e-8)).clamp(-self.clip, self.clip)
 
 
+def coloured_noise(beta: float, steps: int, shape: tuple[int, ...], device) -> torch.Tensor:
+    """Random numbers (mean 0, spread 1) whose slow part is louder than the fast part: power ~ 1/frequency^beta."""
+    loud = torch.fft.rfftfreq(steps, device=device)
+    loud[0] = loud[1]
+    loud = loud ** (-beta / 2)
+    spread = ((loud[0] ** 2 + 2 * (loud[1:-1] ** 2).sum() + loud[-1] ** 2) / steps).sqrt()          # steps is even
+    spectrum = torch.fft.rfft(torch.randn(steps, *shape, device=device), dim=0)
+    return torch.fft.irfft(spectrum * (loud / spread).view(-1, *[1] * len(shape)), n=steps, dim=0)
+
+
 def _mlp(sizes: list[int], out_gain: float) -> nn.Sequential:
     layers: list[nn.Module] = []
     for i in range(len(sizes) - 1):
@@ -98,6 +118,7 @@ class ActorCritic(nn.Module):
         self.critic = _mlp([num_obs, *cfg.hidden, 1], out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((num_actions,), float(torch.tensor(cfg.init_std).log())))
         self.min_log_std = float(torch.tensor(cfg.min_std).log())
+        self.mean_bound = cfg.mean_bound
         self.symmetric = cfg.symmetric
         if cfg.symmetric:                      # saved with the driver; PPO fills them from env.mirror_map()
             self.register_buffer("mirror_order", torch.arange(num_obs))
@@ -111,8 +132,14 @@ class ActorCritic(nn.Module):
         seen, mirrored = net(self.obs_norm(both)).chunk(2)
         return 0.5 * (seen + mirrored * mirror_out)
 
-    def dist(self, obs: torch.Tensor) -> torch.distributions.Normal:
-        mean = self._run(self.actor, obs, self.mirror_action if self.symmetric else 1.0)
+    def wish(self, obs: torch.Tensor) -> torch.Tensor:
+        """The steering and pedal the driver wants, before the limits and without noise."""
+        return self._run(self.actor, obs, self.mirror_action if self.symmetric else 1.0)
+
+    def dist(self, mean: torch.Tensor) -> torch.distributions.Normal:
+        """The random choice around a wish: this is what explores."""
+        if self.mean_bound:                    # cut off for the noise, but learning still reaches the wish itself
+            mean = mean + (mean.clamp(-self.mean_bound, self.mean_bound) - mean).detach()
         std = self.log_std.clamp(min=self.min_log_std).exp().expand_as(mean)
         return torch.distributions.Normal(mean, std)
 
@@ -120,9 +147,10 @@ class ActorCritic(nn.Module):
         return self._run(self.critic, obs).squeeze(-1)
 
     @torch.no_grad()
-    def act(self, obs: torch.Tensor, deterministic: bool = False) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        d = self.dist(obs)
-        action = d.mean if deterministic else d.sample()
+    def act(self, obs: torch.Tensor, deterministic: bool = False,
+            noise: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        d = self.dist(self.wish(obs))
+        action = d.mean if deterministic else d.sample() if noise is None else d.mean + d.stddev * noise
         return action, d.log_prob(action).sum(-1), self.value(obs)
 
 
@@ -145,6 +173,7 @@ class PPO:
         self.ret_norm = RunningNorm(1).to(dev)       # scale of returns, so the critic sees ~unit targets
         self.obs = env.observe()
         self.total_steps = 0
+        self.noise: list[torch.Tensor] = []          # coloured noise for the next decisions
 
     # ------------------------------------------------------------------------
     def collect(self) -> dict:
@@ -154,7 +183,9 @@ class PPO:
                  "progress_m": 0.0, "reward": 0.0}
         net.obs_norm.update(self.obs)
         for t in range(cfg.rollout_steps):
-            action, logp, value = net.act(self.obs)
+            if cfg.noise_beta and not self.noise:
+                self.noise = list(coloured_noise(cfg.noise_beta, 1024, (env.n, env.num_actions), env.device))
+            action, logp, value = net.act(self.obs, noise=self.noise.pop()) if cfg.noise_beta else net.act(self.obs)
             obs, rew, term, trunc, info = env.step(action)
             if "final_obs" in info:
                 ids = info["done_ids"]
@@ -220,7 +251,8 @@ class PPO:
             perm = torch.randperm(total, device=obs.device)
             for i in range(cfg.minibatches):
                 j = perm[i * mb:(i + 1) * mb]
-                d = net.dist(obs[j])
+                wish = net.wish(obs[j])
+                d = net.dist(wish)
                 logp = d.log_prob(act[j]).sum(-1)
                 ratio = (logp - logp_old[j]).exp()
                 a = adv[j]
@@ -229,6 +261,8 @@ class PPO:
                 entropy = d.entropy().sum(-1).mean()
                 if train_policy:
                     loss = policy_loss + cfg.value_coef * value_loss - cfg.entropy_coef * entropy
+                    if cfg.mean_bound:
+                        loss = loss + cfg.bound_coef * (wish.abs() - cfg.mean_bound).clamp(min=0.0).pow(2).sum(-1).mean()
                 else:
                     loss = cfg.value_coef * value_loss
                 self.opt.zero_grad(set_to_none=True)

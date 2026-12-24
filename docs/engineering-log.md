@@ -3138,3 +3138,44 @@ Host and Sec-Fetch-Site 403. Full suite: 249 passed.
 
 **Not done.** No login: every device on the owner's own Tailscale network still has full control. Not tried on a real phone.
 
+## WP81 — What the long trainings gained, and three new training options 🕓 (long runs judged; the options are being compared overnight)
+
+**Objective.** (1) Judge the three trainings of 22-23 December (WP78 recipe: mirror-symmetric, small steps). (2) Find out
+why more hours alone hardly help any more, and prepare experiments against it.
+
+**Results of the long trainings.** Standard battery, solo, sum of 7 circuits, every lap completed:
+
+| Driver | Before | After | Gain |
+|---|---|---|---|
+| 911, `multi_v14_long` (6 h, from multi_v13) | 816.09 s | **815.40 s** (latest 821.41, average 819.22) | 0.7 s (0.1 %) |
+| Formula Student, `fs_v5_sym` (3 h, from fs_v4) | 917.09 s | **915.27 s** (latest 915.10, average 914.95) | 1.8-2.1 s (0.2 %) |
+| F1, `f1_ver_v2_sym` (4 h, from f1_ver_v1) | 510.65 s | **499.44 s** (latest 500.61, average 500.31) | 11.2 s (2.2 %), every circuit |
+
+fs_v4 and f1_ver_v1 had never been through this battery; they were scored now with the same code. The F1 run also had four
+more hours than its predecessor, so the gain is not proof of the recipe alone. For the 911, six more hours bought almost
+nothing, and the last snapshots are slower than the start: hours are not what is missing.
+
+**Approach.** A code audit and a literature survey looked for what is. Two findings lead to options in `mv/rl/ppo.py`:
+
+* **The pedal wish runs away.** The environment cuts commands off at -1 and 1, so a wish of 2.9 is the same full throttle
+  as 1. Measured on multi_v14: 55 % of all pedal wishes lie outside that range, up to 2.91. The exploration noise (0.14) then
+  never reaches a small lift, so nothing is learned about where to brake. `--mean-bound 1.1` adds the noise to the wish cut off at
+  1.1 and pulls the wish back (the same idea as the bounds loss in rl_games). Driving without noise stays identical.
+* **White noise averages itself out.** A new random number every 40 ms hardly changes a corner. `--noise-beta 1` uses pink
+  noise, which also drifts slowly: the same size at every decision, but an offset can last a whole corner. For PPO,
+  Hollenstein et al. ([2024](https://arxiv.org/abs/2312.11091)) found noise between white and pink the best default, and
+  more memory better the more simulators run in parallel; we run 15,360.
+* `--lam` makes the existing GAE setting available: 0.98 trusts real rewards for ~1.6 s instead of ~0.7 s before
+  the critic's guess takes over. A braking zone and the exit after it last longer than 0.7 s.
+
+**Verification.** Pink noise keeps spread 1 at every decision (PPO's formulas need that) while neighbouring values agree to
+0.78. In 12 CPU updates with 384 cars the usual pull of 0.01 was too weak (the excess grew from 0.23 to 0.28); 0.1
+brought it from 0.21 to 0.07 without more crashes (0.14 without the option). Two new tests; the full suite passes.
+
+**Running.** Two control runs (same recipe, seeds 1 and 2) measure how much luck alone changes a result; then one run per
+option, 450 updates each, all from multi_v14/best. Judged on the last three snapshots and their average, 22
+circuits, two grip levels.
+
+**Known bug, not fixed yet.** When a driver gets new inputs (`load_grown`: memory, opponents), their scaling never adapts, because
+the counter of the old inputs (2.6 billion) is kept. In gt3rs_v4_memory the memory inputs are 3-14 times too small.
+
