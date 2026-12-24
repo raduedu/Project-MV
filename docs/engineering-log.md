@@ -3249,3 +3249,33 @@ noisy learning is probably not what holds it back now. Next candidates: what the
 **Next steps.** Decision D-055. A mix (PPO for the risk of crashing, the gradient for speed) stays possible: about 200 lines and two GPU
 runs of 2-3 h. Try it only if better sight and exploration bring nothing.
 
+## WP84 — The three training options compared: drifting noise wrecks the driver, bounded pedal gains nothing 🕓 (longer reward horizon needs a second run)
+
+**Objective.** Find out whether one of the options of WP81 beats the normal recipe.
+
+**Approach.** Every run is the control run plus one option: 450 updates from `multi_v14_long/best`. Drivers of updates 270, 360 and 450
+and their average are judged on 22 circuits. Rule fixed beforehand: an option counts only if it beats **both** control runs.
+
+**Verification.** The average driver of each run (mean lap time change on the 15 other circuits against `multi_v8_explore/latest`):
+
+| Run | 7 circuits | 15 other circuits | Finished, full grip | Finished, grip 0.92 |
+|---|---|---|---|---|
+| control, seed 1 | 817.09 s | -0.75 % | 22/22 | 21/22 |
+| control, seed 2 | 818.74 s | -0.46 % | 21/22 | 21/22 |
+| bounded pedal wish 1.1, seed 1 | 818.32 s | -0.63 % | 22/22 | 22/22 |
+| bounded pedal wish 1.1, seed 2 | 818.21 s | -0.62 % | 22/22 | 22/22 |
+| reward horizon `--lam 0.98`, seed 1 | 815.90 s | -0.69 % | 22/22 | 21/22 |
+| noise with a memory `--noise-beta 1`, seed 1 | – | – | **0/22** | **0/22** |
+
+* *Bounded pedal:* lies between the two controls, so no gain in lap time. One more finished circuit is within luck.
+* *Longer horizon:* best on the 7 circuits, but not better than control 1 on the other 15. Undecided.
+* *Run time (WP82 on the GPU):* 450 updates took 0.85 h with two runs side by side; the controls took 2.13 h with the old code. Part of this may
+  be a quieter computer.
+
+**Problems & resolutions.** *Noise with a memory destroyed the driver.* The reward per step fell slowly from 0.41 (update 50) to 0.34 (170), while the
+control stayed at 0.41. At update 180 one step was 18 times larger than intended (KL 0.072, target 0.004), crashes rose from 5 to 50 and later 180 per
+100 km, and it never recovered. Likely cause, not proven: PPO's formula treats the noise of every decision as independent. With drifting noise
+the car's state already contains the earlier noise, so the driver learns from a wrong signal. Its second run was stopped after a few minutes.
+
+**Next steps.** Second seed for `--lam 0.98` and a third control with the new code. `--noise-beta 1` must not be used for fine-tuning.
+
