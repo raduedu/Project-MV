@@ -3670,7 +3670,7 @@ Healthy cars stayed on the track in the last two cases.
 took longer than 58 ms. So the check now ends as soon as no unfinished rescue can still change the decision (branch and bound: how far a rescue gets over the edge can only grow). Every decision is identical
 (new test), 1 % take longer than 37 ms, the slowest 47 ms. Still too slow for 50 decisions per second. (3) A 911 above about 75 m/s on a road with 70 % grip cannot show a stop within 10 s, so the supervisor brakes it.
 
-Building that exact early end showed one more mistake: after an alarm the supervisor chose its rescue from a simulation that had been ended early. Fixed; the numbers at grip 0.9 and 0.765 and for the 911 were then
+Building that exact early end showed one more mistake: after an alarm the supervisor chose its rescue from a simulation that had been ended early. Fixed; all four fault tests in the table were then
 measured again with the final code.
 
 **Next steps.** The 911 cases; a quiet laptop or C++ for the last factor of two; the same review for the training code.
@@ -3717,7 +3717,7 @@ So with the dial seed 1 is no longer better than every control (bold in its row 
 **What it means.** 900 more updates changed nothing, and four of five ideas are lost in the noise: this recipe has reached its plateau. More hours will not make the 911 faster. What did: averaging
 snapshots (WP78), symmetry (WP78) and telling the driver the right grip (WP90, 0.2-0.9 %), all without longer training.
 
-## WP98 — Track edges on the Formula Student car: no gain 🔴 (a useful negative result)
+## WP98 — Track edges on the Formula Student car: not proven, open again after a third pair 🟡
 
 **Objective.** The edges helped the 911 a little (WP97). Do they help the FS car, whose tracks are much narrower?
 
@@ -3739,6 +3739,20 @@ snapshots (WP78), symmetry (WP78) and telling the driver the right grip (WP90, 0
 
 **What it means.** The FS car is on its plateau too: 450 more updates bring about 0.2-0.4 %, no matter how. What it lacks for the real car is not lap time (see `docs/10-fs-readiness.md`).
 
+**Addendum, same day: a third pair (seed 102).** Meanwhile WP99 had found that these runs did not all use the same track resolution. All three pairs, at grip 1.0 and 0.9:
+
+| Resolution in training | | FS tracks, 1.0 | FS segments, 1.0 | 7 circuits, 1.0 | FS tracks, 0.9 | FS segments, 0.9 | 7 circuits, 0.9 |
+|---|---|---|---|---|---|---|---|
+| 0.5 m | Control, seed 102 | -0.23 % | -0.13 % | -0.18 % | -0.38 % | -0.51 % | -0.04 % |
+| 0.5 m | Edges, seed 102 | **-0.65 %** | **-0.85 %** | **-0.36 %** | **-0.64 %** | **-1.08 %** | +0.83 % |
+| 0.5 m | Edges minus control, seed 1 | -0.13 | -0.02 | -0.17 | -0.10 | -0.38 | -0.93 |
+| 0.5 m | Edges minus control, seed 102 | -0.42 | -0.72 | -0.18 | -0.26 | -0.57 | +0.87 |
+| 1.0 m | Edges minus control, seed 2 | +0.09 | +0.11 | -0.13 | +0.24 | +0.39 | +0.02 |
+| | Mean of the three pairs | -0.15 | -0.21 | -0.16 | -0.04 | -0.19 | -0.01 |
+
+The rule is still not met, because of seed 2. But "no gain", the first title of this entry, was too strong: at 0.5 m both edge runs beat both controls on every set at grip 1.0. Whether that is the resolution or luck
+cannot be told from three pairs, above all because the split by resolution was made after seeing the results. The question is open, and two new pairs will decide it (D-058).
+
 ## WP99 — An independent review of the training code: the learning is right, four things around it were not ✅ (fixes tested; no training with them yet)
 
 **Objective.** The same second pair of eyes as in WP96, now for the part that makes the drivers: PPO, environment, training script and evaluation.
@@ -3751,18 +3765,20 @@ all four wheels off the track in its counted laps.
 | What was wrong | Evidence | Now |
 |---|---|---|
 | **The first random circuit chose the track resolution of the whole run.** FS circuits have a point every 0.5 m, big ones every 1.0 m | FS seeds 1 and 102 trained at 0.5 m; seed 2, `fs_v4_circuits` and `fs_v5_sym` at 1.0 m. All 911 runs: 1.0 m | Always the finest one |
-| The first update after `--init-from` could be far too large: the optimiser has no memory yet, but got the old driver's learning rate | It changed `fs_v5_sym` 50 times more than intended; that snapshot is 0.42 % slower than the driver it started from (recovered later) | Starts at the smallest rate and finds its level by itself. In 8 tiny runs the first change is 2.6 times smaller |
+| The first update after `--init-from` could be far too large: the optimiser has no memory yet, but got the old driver's learning rate | It changed `fs_v5_sym` 50 times more than intended; that snapshot is 0.42 % slower than the driver it started from (recovered later) | Starts at the smallest rate and finds its level by itself. In 8 tiny runs the first change is 2.7 times smaller |
 | The log's `reward_per_step` contained the critic's guess for episodes cut off by the clock | Real 0.36, logged 2.63. Only the log, not the learning; part of the difference reported in WP78 | The reward alone |
 | `average.pt` counted the last snapshot twice when a run ended on one | `eval_00450` equals `latest` | Five different snapshots |
 
-**What this changes in earlier results.** WP97 (911) is not affected. In WP98 the two FS pairs differed in the seed **and** in the resolution. Inside each pair everything was equal, so "edges bring nothing" stands. But the
-difference between the pairs (about 0.5 % on FS tracks) is not pure luck, as I had written.
+**What this changes in earlier results.** WP97 (911) is not affected. In WP98 the two FS pairs differed in the seed **and** in the resolution. Inside each pair everything was equal, but the
+difference between the pairs (about 0.5 % on FS tracks) need not be pure luck, as I had written. The third pair then reopened the verdict itself (WP98, addendum; D-058).
 
 **Problems & resolutions.**
 * *A fix that I took back.* Electric cars always start with a full battery in training, but a race drains it: at Spa the FS car ends lap 2 with 5 %, a value the driver has never seen (cost: 0.12 % for the FS car, 0.26 % for the Taycan).
   A random charge at the start seemed obvious. But a mini driver trained that way finished a lap in 0 of 30 tiny runs. Likely reason: "full" becomes the edge of what is practised, and every test lap starts full.
   That is a change of the recipe, so it needs a comparison of its own (D-057).
 * *A test that lived on luck.* It needed a mini driver that finishes a lap after five updates; most seeds do not. The first fixes (wider track, longer practice) did not help. The seed is now fixed, with the reason beside it.
+
+**Verification.** The tests for the resolution, the reward and the average fail on the old code and pass on the new one. The gentle start has no test of its own, only the 8 tiny runs. Full suite afterwards: 301 passed.
 
 **Open findings, not fixed:** (1) random start charge, as an experiment; (2) the standard report has no FS tracks: two FS drivers tie on its big circuits and differ by 0.33 % on FS tracks; (3) once the exploration noise reaches its
 floor it can never grow again; harmless today; (4) `--resume` repeats the random circuits of the start; (5) `evaluate(grip=...)` does not tell a `--tell-grip` driver the grip.

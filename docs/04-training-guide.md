@@ -32,7 +32,7 @@ driver never trains on them.
 | `--val-preset` | Generator for the random validation tracks | Keep it fixed between runs you want to compare |
 | `--init-from` | Start from an existing driver's weights | For fine-tuning on new tracks or a similar car. Also works when the new observation has extra inputs at the end (e.g. `--history`) |
 | `--history N` | Memory: N past samples of the car state (0.12 s apart) | 8 ≈ the last second; no gain in one run (log WP97). Changes the observation size |
-| `--edge-points N` | Extra inputs: N points along each track edge over the next 6 s | 30: finishes more circuits and 0.1-0.5 % faster (log WP97). Changes the observation size; old drivers stay valid. Needs both edges to be visible |
+| `--edge-points N` | Extra inputs: N points along each track edge over the next 6 s | 30: finishes more circuits and 0.1-0.5 % faster on the 911 (log WP97); open for the FS car (WP98, D-058). Changes the observation size; old drivers stay valid. Needs both edges to be visible |
 | `--steer-noise-v0 V` | Above V m/s the steering noise shrinks with 1/speed² | leave off: no gain (log WP97) |
 | `--tell-grip` | Tells the driver the real grip of each episode instead of only the car's | Leave off: `--bold 1.04` when driving gives the same for free (log WP97) |
 | `--grip-range LOW HIGH` | Hidden tyre-grip variation per episode | Default 0.88 1.05 |

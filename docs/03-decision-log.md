@@ -715,6 +715,14 @@ supersedes it — do not edit history.*
   `--history` and `--tell-grip` stay off. (4) An option is judged with at least two seeds for it and two without; a difference below 0.5 % from one run each is not a result.
   (5) No more long runs of this recipe: 450 updates reach the plateau.
 * **Why.** Runs that differ only in the seed lie up to 0.3 % (911) and 0.5 % (FS car) apart, as much as the options change. On the FS car the first edge run looked like a win on every set at
-  normal grip, and the second one took it back. *Correction, same day (WP99): the two FS pairs also differed in track resolution, so the 0.5 % is not luck alone; the decision does not depend on it.*
+  normal grip, and the second one took it back.
 * **What would change it.** An idea that promises more than 1 %, or a car whose sensors see the track edges but not the centre line: then the edges are needed for another reason than lap time.
 
+### D-058 — Track edges on the FS car are an open question again (supersedes point 2 of D-057 and its 0.5 % for the FS car)
+
+* **Context.** D-057 rests on two FS pairs. They differed in the seed and, unnoticed, in track resolution (0.5 m and 1.0 m, WP99). A third pair at 0.5 m has been judged since (WP98, addendum).
+* **Decision.** (1) FS trainings keep the old inputs for now: the rule set beforehand is still not met. (2) "The edges bring nothing on the FS car" is withdrawn. (3) It is decided by **two new pairs** at 0.5 m.
+  The edges count if both new edge runs beat all controls trained at 0.5 m on both FS track sets at grip 1.0. The two old 0.5 m edge runs do not count, because they gave us the idea.
+* **Why.** At 0.5 m both edge runs beat both controls on every set at grip 1.0; at 1.0 m the edge run lost on the FS tracks. That fits an effect that needs the fine resolution, but we saw it only after
+  sorting the results that way, and sorting afterwards finds patterns in pure luck too. Two controls at the same 0.5 m still lie 0.2-0.4 % apart, so luck remains large.
+* **What would change it.** The two new pairs (about 2.5 hours of training).
