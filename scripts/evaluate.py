@@ -95,6 +95,8 @@ def main() -> None:
     ap.add_argument("--laps", type=int, default=2)
     ap.add_argument("--blind", action="store_true", help="short track preview, as on a first lap of an unknown track")
     ap.add_argument("--grip", type=float, default=1.0, help="tyre grip multiplier")
+    ap.add_argument("--told-grip", type=float, default=1.0,
+                    help="boldness: the grip the driver is TOLD, as a multiple of the car's (try 1.03-1.06; log WP87)")
     ap.add_argument("--no-plots", action="store_true")
     ap.add_argument("--no-save-laps", action="store_true",
                     help="do not save the fastest flying lap of each driver per track for replay (runs/laps)")
@@ -119,6 +121,7 @@ def main() -> None:
             raw = json.loads(cfg_file.read_text())["env"]
             cfg = EnvConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()})
         drivers["learned"] = load_policy(args.policy, "cpu")
+    cfg.told_grip = args.told_grip
     if args.scripted:
         probe = RacingEnv(vp, TrackBatch(tracks[:1], ds=tracks[0].ds), 1, eval_config(cfg), device="cpu")
         drivers["scripted"] = ScriptedDriver(probe)
@@ -131,7 +134,8 @@ def main() -> None:
         if not args.no_save_laps:
             from mv.laps import laps_from_result, save_lap
             label = "rule-based driver" if name == "scripted" else f"{args.policy.parent.name} ({args.policy.stem})"
-            cond = " ".join(x for x in ("blind" if args.blind else "", f"grip x{args.grip:g}" if args.grip != 1 else "") if x)
+            cond = " ".join(x for x in ("blind" if args.blind else "", f"grip x{args.grip:g}" if args.grip != 1 else "",
+                                      f"told grip x{args.told_grip:g}" if args.told_grip != 1 else "") if x)
             for r, t in zip(all_res[name], tracks):
                 laps = laps_from_result(r, t, vp.name, label + (f" [{cond}]" if cond else ""),
                                         "rule-based" if name == "scripted" else "learned",

@@ -153,6 +153,14 @@ class EnvConfig:
     # corners follow each other gets lost.  This adds the edges themselves: this many points per edge (0 = off),
     # evenly spaced over the next 6 s at the present speed, in the car's frame, divided by that distance.
     edge_points: int = 0
+    # --- the boldness dial (engineering log WP87) ---
+    # The driver is told the car's tyre grip.  This factor changes only what it is TOLD, not the grip: above 1
+    # it brakes later and corners faster, below 1 earlier and slower.  In training the real grip was 3.5 % lower
+    # than told on average (rand_grip 0.88-1.05), so at 1.0 the driver holds back a little.
+    told_grip: float = 1.0
+    # Training option: tell the driver the real grip of the episode (car x road) instead of only the car's, so it
+    # need not settle for one compromise speed (log WP88).  On a real car the number is an estimate.
+    tell_grip: bool = False
     # --- racing others (race bot stage 4, engineering log WP64) ---
     # Cars run in groups of race_group on the same circuit (self-play: every car is the same driver).  A
     # restarted car is placed close to a group mate, so they meet often.  Cars collide (simple impulse
@@ -323,7 +331,7 @@ class RacingEnv:
             power_kw = min(power_kw, vp.powertrain.battery.max_discharge_kw)
         drive_front = sum(u.front_frac * unit_peak_power_kw(u) for u in vp.powertrain.units) / max(power_kw, 1e-6)
         cla = vp.aero.cla_front_m2 + vp.aero.cla_rear_m2
-        d = [c.mass_kg / 2000.0, power_kw / c.mass_kg * 3.0, self.mu_ref / 1.5, cla / c.mass_kg * 500.0,
+        d = [c.mass_kg / 2000.0, power_kw / c.mass_kg * 3.0, self.mu_ref / 1.5 * self.cfg.told_grip, cla / c.mass_kg * 500.0,
              vp.aero.cda_m2 / c.mass_kg * 1000.0, c.wheelbase_m / 3.0, c.front_weight_frac * 2 - 1,
              math.radians(vp.steering.max_wheel_angle_deg), min(drive_front, 1.0),
              1.0 if vp.powertrain.battery else 0.0, c.width_m / 2.0, self.v_cap / 100.0]
@@ -411,14 +419,15 @@ class RacingEnv:
             fdf, fdr, fg = self._rand(k, *cfg.vary_downforce), self._rand(k, *cfg.vary_drag), self._rand(k, *cfg.vary_tyre_grip)
         else:
             fm = fp = fdf = fdr = fg = torch.ones(k, device=dev)
-        self.sim.grip[ids] = self._rand(k, *cfg.rand_grip) * fg
+        road = self._rand(k, *cfg.rand_grip)
+        self.sim.grip[ids] = road * fg
         self.sim.mass_scale[ids] = self._rand(k, *cfg.rand_mass) * fm
         self.sim.power_scale[ids] = self._rand(k, *cfg.rand_power) * fp
         self.sim.aero_scale[ids] = self._rand(k, *cfg.rand_aero)
         self.sim.df_scale[ids], self.sim.drag_scale[ids] = fdf, fdr
         # the description the driver sees changes with the car (see _car_descriptor for the entries)
         f = torch.ones(k, len(self.car_desc), device=dev)
-        f[:, 0], f[:, 1], f[:, 2] = fm, fp / fm, fg
+        f[:, 0], f[:, 1], f[:, 2] = fm, fp / fm, fg * road if cfg.tell_grip else fg
         f[:, 3], f[:, 4] = fdf / fm, fdr / fm
         f[:, 11] = (fp / fdr) ** (1.0 / 3.0)            # top speed ~ (power / drag)^(1/3)
         self.desc_factor[ids] = f

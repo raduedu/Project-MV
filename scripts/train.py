@@ -220,18 +220,15 @@ def result_of(job: Future):
         raise
 
 
-def load_grown(net, state: dict, obs: torch.Tensor) -> None:
+def load_grown(net, state: dict) -> int | None:
     """Load a driver's weights, allowing the new observation to have EXTRA inputs at the end.
 
     Example: adding a memory block (``--history``) appends inputs.  The first layer
     of both networks gets zero weights for the new inputs, so the new driver
     starts out driving exactly like the old one and learns to use the new
     inputs from there - instead of throwing away billions of decisions of
-    experience.  Anything else that does not match is an error.
-
-    ``obs`` (what the cars see at the start) sets the scale of the new inputs: the old driver's
-    statistics count billions of samples, so new samples would never move them (log WP85).
-    shortcut: an input that is still 0 for every car at the start (lap memory) keeps scale 1.
+    experience.  Anything else that does not match is an error.  Returns where the new inputs begin
+    (None if there are none), for :func:`measure_new_inputs`.
     """
     own = net.state_dict()
     grown = []
@@ -247,16 +244,33 @@ def load_grown(net, state: dict, obs: torch.Tensor) -> None:
             own[key] = w
             grown.append(key)
         elif key.startswith("obs_norm.") and old.dim() == 1 and old.shape[0] < new.shape[0]:
-            extra = obs[:, old.shape[0]:]
-            spread = extra.var(0)
-            measured = extra.mean(0) if key.endswith("mean") else spread
-            own[key] = torch.cat([old, torch.where(spread > 1e-6, measured, new[old.shape[0]:])])
+            own[key] = torch.cat([old, new[old.shape[0]:]])
             grown.append(key)
         else:
             raise ValueError(f"cannot load {key}: checkpoint {tuple(old.shape)} vs network {tuple(new.shape)}")
     net.load_state_dict(own)
     if grown:
         print(f"observation grew: new inputs start with zero weight ({', '.join(grown)})", flush=True)
+        return state["obs_norm.mean"].shape[0]
+
+
+def measure_new_inputs(ppo: PPO, first: int, decisions: int = 100) -> None:
+    """Set the scale of the inputs from number ``first`` on, by driving for a few seconds and looking at them.
+
+    Why: the input scaling is an average over all samples ever seen, billions for an existing driver, so its new
+    inputs would keep the default scale for good and arrive up to 14 times too small (log WP85, WP88).  Looking
+    only at the start is not enough: there every car still has zero steering, pedals and yaw rate in its memory.
+    shortcut: what stays 0 for these 4 s (lap memory needs a whole lap) keeps the default scale.
+    """
+    norm, seen = ppo.net.obs_norm, []
+    for t in range(decisions):
+        ppo.obs = ppo.env.step(ppo.net.act(ppo.obs)[0])[0]
+        if t % 10 == 9:
+            seen.append(ppo.obs[:, first:].clone())
+    new = torch.cat(seen)
+    ok = new.var(0) > 1e-6
+    norm.mean[first:] = torch.where(ok, new.mean(0), norm.mean[first:])
+    norm.var[first:] = torch.where(ok, new.var(0), norm.var[first:])
 
 
 def scheduled_noise(start: float, final: float, done: float) -> float:
@@ -382,6 +396,10 @@ def main() -> None:
                          "try a small lift at full throttle (default 0 = off; log WP81)")
     ap.add_argument("--noise-beta", type=float, default=0.0,
                     help="exploration noise with a memory: 0 = white (default), 1 = pink (log WP81)")
+    ap.add_argument("--steer-noise-v0", type=float, default=0.0,
+                    help="above this speed (m/s, e.g. 28) the steering noise shrinks with 1/speed^2 (default 0 = off; log WP88)")
+    ap.add_argument("--tell-grip", action="store_true",
+                    help="tell the driver the real grip of every episode, not only the car's own (log WP88)")
     ap.add_argument("--kl-stop", type=float, default=0.0,
                     help="end a PPO update early once it changed the driver by more than this many times "
                          "the target (e.g. 4); protects a good driver from one oversized step")
@@ -416,6 +434,7 @@ def main() -> None:
     if args.lam:
         ppo_cfg.lam = args.lam
     ppo_cfg.mean_bound, ppo_cfg.noise_beta = args.mean_bound, args.noise_beta
+    ppo_cfg.steer_noise_v0 = args.steer_noise_v0
     if args.kl_stop:
         ppo_cfg.kl_stop = args.kl_stop
     if args.rollout:
@@ -428,7 +447,7 @@ def main() -> None:
         ppo_cfg.min_std = min(ppo_cfg.min_std, args.final_noise)       # the floor must not cut the schedule short
     if args.history:
         env_cfg.history_steps = args.history
-    env_cfg.edge_points = args.edge_points
+    env_cfg.edge_points, env_cfg.tell_grip = args.edge_points, args.tell_grip
     if args.grip_range:
         env_cfg.rand_grip = tuple(args.grip_range)
     if args.vary_cars:
@@ -521,7 +540,9 @@ def main() -> None:
         hours_before = 0.0
     if args.init_from is not None and it0 == 0:
         ck = torch.load(args.init_from, map_location=args.device, weights_only=False)
-        load_grown(ppo.net, ck["model"], ppo.obs)
+        first_new = load_grown(ppo.net, ck["model"])
+        if first_new is not None:
+            measure_new_inputs(ppo, first_new)
         ppo.ret_norm.load_state_dict(ck["ret_norm"])
         # continue at the learning rate the driver ended with: a converged driver has very
         # little exploration noise, so a fresh (larger) rate would change it far too abruptly

@@ -60,6 +60,10 @@ class PPOConfig:
     # slowly.  A small offset held for a whole corner tries out "a bit more speed here"; white noise averages
     # itself out before the car reacts (Eberhard 2023, Hollenstein 2024; log WP81).
     noise_beta: float = 0.0
+    # The same steering error costs far more grip at speed: 1 % of steering is 2 m/s2 sideways at 100 km/h but 27 at
+    # 250 km/h.  Above this speed (m/s) the steering noise shrinks with 1/speed^2, so that it disturbs the car
+    # about equally everywhere.  0 = off, the same noise at every speed (log WP88).
+    steer_noise_v0: float = 0.0
 
 
 class RunningNorm(nn.Module):
@@ -118,7 +122,7 @@ class ActorCritic(nn.Module):
         self.critic = _mlp([num_obs, *cfg.hidden, 1], out_gain=1.0)
         self.log_std = nn.Parameter(torch.full((num_actions,), float(torch.tensor(cfg.init_std).log())))
         self.min_log_std = float(torch.tensor(cfg.min_std).log())
-        self.mean_bound = cfg.mean_bound
+        self.mean_bound, self.steer_noise_v0 = cfg.mean_bound, cfg.steer_noise_v0
         self.symmetric = cfg.symmetric
         if cfg.symmetric:                      # saved with the driver; PPO fills them from env.mirror_map()
             self.register_buffer("mirror_order", torch.arange(num_obs))
@@ -136,11 +140,14 @@ class ActorCritic(nn.Module):
         """The steering and pedal the driver wants, before the limits and without noise."""
         return self._run(self.actor, obs, self.mirror_action if self.symmetric else 1.0)
 
-    def dist(self, mean: torch.Tensor) -> torch.distributions.Normal:
+    def dist(self, mean: torch.Tensor, obs: torch.Tensor) -> torch.distributions.Normal:
         """The random choice around a wish: this is what explores."""
         if self.mean_bound:                    # cut off for the noise, but learning still reaches the wish itself
             mean = mean + (mean.clamp(-self.mean_bound, self.mean_bound) - mean).detach()
         std = self.log_std.clamp(min=self.min_log_std).exp().expand_as(mean)
+        if self.steer_noise_v0:                # input 0 is the speed / 50 m/s, action 0 the steering
+            v = (obs[:, :1] * 50.0).clamp(min=self.steer_noise_v0)
+            std = torch.cat([std[:, :1] * (self.steer_noise_v0 / v) ** 2, std[:, 1:]], 1)
         return torch.distributions.Normal(mean, std)
 
     def value(self, obs: torch.Tensor) -> torch.Tensor:
@@ -149,7 +156,7 @@ class ActorCritic(nn.Module):
     @torch.no_grad()
     def act(self, obs: torch.Tensor, deterministic: bool = False,
             noise: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        d = self.dist(self.wish(obs))
+        d = self.dist(self.wish(obs), obs)
         action = d.mean if deterministic else d.sample() if noise is None else d.mean + d.stddev * noise
         return action, d.log_prob(action).sum(-1), self.value(obs)
 
@@ -252,7 +259,7 @@ class PPO:
             for i in range(cfg.minibatches):
                 j = perm[i * mb:(i + 1) * mb]
                 wish = net.wish(obs[j])
-                d = net.dist(wish)
+                d = net.dist(wish, obs[j])
                 logp = d.log_prob(act[j]).sum(-1)
                 ratio = (logp - logp_old[j]).exp()
                 a = adv[j]

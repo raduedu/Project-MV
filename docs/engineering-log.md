@@ -3325,3 +3325,51 @@ set back to "resumable" and continues from its save at update 270.
 **Limit.** The runs that were already going (`ab_ctrl_s3`, `ab_edge_s2`) still use the old code.
 **What we learned.** A test suite next to two trainings needs 20 minutes instead of 4, breaks a test that measures real time, and can end a training.
 
+## WP87 — A boldness dial that was already there: tell the driver a little more grip ✅ (gain confirmed; the lap-by-lap rule follows)
+
+**Objective.** Find lap time that needs no training. The overnight analysis noticed that the driver is told the car's tyre grip, but in training
+the real grip was a hidden 0.88 to 1.05 times that number, 0.965 on average. So it learned "I have 3.5 % less than they say" and holds
+back in our tests, where the real grip is exactly as told.
+
+**Approach.** New setting `told_grip` (`mv/envs/racing_env.py`; `scripts/evaluate.py --told-grip 1.03`). It multiplies only the number the
+driver hears. The car, its grip and the layout of the inputs stay the same, so it works with every existing driver.
+
+**Verification.** 911 GT3 RS, strict laps, real grip 1.0. The first three drivers were measured by the analysis, the last two by me with separate code:
+
+| Driver | 7 circuits, told x1.00 | x1.03 | x1.06 | 15 other circuits at x1.06 |
+|---|---|---|---|---|
+| `multi_v14_long/best` | 815.40 s | 812.73 s | 811.51 s | -0.35 %, 14 of 15 finished |
+| `ab_ctrl_s2/latest` | 819.06 s | – | 814.76 s | – |
+| `ab_ctrl_s1/average` | 817.24 s | – | 813.20 s | – |
+| `ab_lam98_s1/average` | 816.01 s | 814.53 s | 813.76 s | -0.43 %, 15 of 15 |
+| `ab_bound_s2/average` | 817.57 s | 815.86 s | 814.80 s | -0.23 %, **13 of 15** |
+
+So 5 of 5 drivers get 2.3 to 4.3 s faster at x1.06, and x1.03 lost no circuit.
+
+**Limits.** At real grip 0.92, x1.06 is 3.9 s *slower* and x1.10 loses a circuit (`multi_v14_long/best`): the right value follows the real grip, which nobody
+knows beforehand. So a fixed bold value is no answer. Only the 911 was tested, not the F1 and FS cars and not the game.
+**On a real car this dial may only start low and never replaces the safety layer (D-053).**
+
+**Next steps.** Let the driver move the dial itself from lap to lap, as [Kapania and Gerdes](https://www.researchgate.net/publication/341695685_Learning_at_the_Racetrack_Data-Driven_Methods_to_Improve_Racing_Performance_Over_Multiple_Laps)
+let a real car improve from lap to lap (nearly 1.4 s).
+
+## WP88 — Two more training options, and memory inputs finally arrive at the right scale 🕓 (built and tested; runs queued)
+
+**Objective.** Prepare the next experiments, chosen by the overnight analysis.
+
+**Approach.**
+* `--steer-noise-v0 28`: 1 % of steering costs 2 m/s² of sideways grip at 100 km/h, but 27 m/s² at 250 km/h. The noise that explores was the same at
+  every speed, so on fast roads training is mostly disturbance. With this option it shrinks with 1/speed² above 28 m/s.
+* `--tell-grip`: the driver is told the real grip of every episode, so it need not settle for one compromise speed for good and bad grip. The idea of
+  giving the hidden conditions to the driver comes from RMA ([Kumar et al. 2021](https://ar5iv.labs.arxiv.org/html/2107.04034)).
+* `--history 8`: exists since WP17, but its inputs never arrived at the right strength, see below.
+
+**Problems & resolutions.** *The scale fix of WP85 did not work for memory.* It looked at the cars right after the start, where every car still has zero
+steering, pedals and yaw rate. Now the grown driver first drives 100 decisions (4 s) and the scale is measured on those (`measure_new_inputs`).
+`ab_edge_s1` and `ab_edge_s2` still used the first version; their inputs are not zero at the start.
+
+**Verification.** New tests: the dial changes one input and never the car; with `--tell-grip` the number equals the real grip; the steering noise
+is a quarter at twice the speed and PPO scores it the same way; memory and edge inputs arrive with a spread of 0.4 to 2.5.
+
+**Next steps.** `ab_steer_s1`, `ab_tell_s1`, `ab_hist_s1`, each against the three controls, also at told grip x1.05.
+

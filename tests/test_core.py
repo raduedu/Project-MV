@@ -478,19 +478,47 @@ def test_a_grown_driver_drives_the_same_and_reads_the_new_inputs_at_unit_scale(c
     train = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(train)
     small = PPOConfig(rollout_steps=8, epochs=1, minibatches=2, hidden=(32, 32), symmetric=True)
-    old, new = (PPO(RacingEnv(car, TrackBatch(random_tracks(3, seed=4, cfg="circuit")), 256, quiet_config(edge_points=k),
-                              device="cpu", seed=1), small) for k in (0, 10))
+    old, new = (PPO(RacingEnv(car, TrackBatch(random_tracks(3, seed=4, cfg="circuit")), 256, EnvConfig(**more),
+                              device="cpu", seed=1), small) for more in ({}, dict(edge_points=10, history_steps=3)))
     old.collect(), old.update()
     old.net.obs_norm.count.fill_(2e9)                                               # a driver with billions of decisions
-    obs = new.env.observe()
     n = old.env.num_obs
-    train.load_grown(new.net, old.net.state_dict(), obs)
+    assert train.load_grown(old.net, old.net.state_dict()) is None
+    assert train.load_grown(new.net, old.net.state_dict()) == n
+    train.measure_new_inputs(new, n)
+    obs = new.obs
     assert torch.allclose(new.net.wish(obs), old.net.wish(obs[:, :n]), atol=1e-5)
     assert torch.allclose(new.net.value(obs), old.net.value(obs[:, :n]), atol=1e-5)
-    scaled = new.net.obs_norm(obs)[:, n:]
-    assert 0.8 < scaled.std(0).min() and scaled.std(0).max() < 1.1
+    moving = obs[:, n:].std(0) > 1e-3                                                # not: battery of a petrol car
+    scaled = new.net.obs_norm(obs)[:, n:].std(0)[moving]
+    assert moving.float().mean() > 0.9 and 0.4 < scaled.min() and scaled.max() < 2.5
     new.collect(), new.update()
     assert new.net.actor[0].weight[:, n:].abs().max() > 0                           # and it starts to use them
+
+
+def test_told_grip_changes_what_the_driver_hears_not_the_car(car):
+    """WP87/WP88: the boldness dial moves one input only; with tell_grip that input follows the real grip."""
+    track = TrackBatch([circle_track()])
+    plain, bold = (RacingEnv(car, track, 4, quiet_config(told_grip=k), device="cpu", seed=1) for k in (1.0, 1.06))
+    at = plain.obs_layout["car_desc"].start + 2
+    a, b = plain.observe(), bold.observe()
+    assert torch.allclose(b[:, at], a[:, at] * 1.06) and torch.equal(plain.sim.grip, bold.sim.grip)
+    a[:, at] = b[:, at]
+    assert torch.equal(a, b)
+    env = RacingEnv(car, track, 64, EnvConfig(vary_car=True, tell_grip=True), device="cpu", seed=1)
+    assert torch.allclose(env.observe()[:, at] / a[0, at] * 1.06, env.sim.grip, atol=1e-5) and env.sim.grip.std() > 0.02
+
+
+def test_steering_noise_shrinks_with_speed(car):
+    """WP88: a quarter of the noise at twice the speed, none of it on the pedal, and PPO scores it the same way."""
+    env = RacingEnv(car, TrackBatch([circle_track()]), 3, quiet_config(), device="cpu", seed=1)
+    net = PPO(env, PPOConfig(rollout_steps=4, hidden=(16, 16), steer_noise_v0=28.0)).net
+    obs = env.observe()
+    obs[:, 0] = torch.tensor([10.0, 28.0, 56.0]) / 50.0
+    std = net.dist(net.wish(obs), obs).stddev
+    assert torch.allclose(std[:, 0] / std[0, 0], torch.tensor([1.0, 1.0, 0.25])) and (std[:, 1] == std[0, 1]).all()
+    action, logp, _ = net.act(obs)
+    assert torch.allclose(net.dist(net.wish(obs), obs).log_prob(action).sum(-1), logp)
 
 
 def test_recover_on_crash_puts_the_car_back_and_continues(car):
