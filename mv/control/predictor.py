@@ -77,7 +77,8 @@ class DelayPredictor:
         for name in _CAR_STATE:
             setattr(self.car, name, getattr(measured, name))      # safe to share: a physics step makes new tensors
         # shortcut: PyTorch physics, 2-3 ms per step for one car on a fully loaded laptop CPU (32 ms for a delay of
-        # 80 ms). That time is itself delay: measure it, and port the car model if the car's computer is too slow.
+        # 80 ms). That time is itself delay: measure it. Compiled it is 13 times faster (log WP94):
+        # ``predictor.car.step = torch.compile(predictor.car.step, dynamic=False)``
         for command in self.on_the_way:
             self.car.step(*command)
         return self.car

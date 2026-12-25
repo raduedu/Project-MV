@@ -3573,3 +3573,30 @@ simulated copies get no extra pedal lag.
 
 **Next steps.** The owner drives a few laps with `--dry-run --bold 1.04 --record`. A usable result: the grip settles within about 10 s and then moves by less than about 0.03.
 
+## WP94 — The safety chain is 10 times faster: 199 -> 21 ms per decision ✅
+
+**Objective.** Predictor, grip meter, driver and supervisor together took about 200 ms per decision. At 50 decisions per second only 20 ms are available.
+
+**Measure first.** One supervisor check for one car is 18 059 PyTorch operations of about 10 us each. The arithmetic is tiny (15 rescues x 50 time steps); nearly all the time is the overhead of
+starting each operation. So a better algorithm would not help much; fewer, bigger operations would.
+
+**Approach.** *What others do:* racing controllers generate C code from the model instead of writing it twice ([acados](https://docs.acados.org/), [CasADi](https://web.casadi.org/)).
+PyTorch can do the same with `torch.compile`: it turns our own Python car model into one piece of machine code. So there is still only one car model to keep right.
+For that the body of the supervisor's time loop became one function without Python decisions (`Supervisor.advance`); results are identical to before (difference 0.0 in 40 random situations).
+
+**Verification** (one car, one thread, laptop fully loaded by two trainings):
+
+| Part | Before | Compiled | Difference in results |
+|---|---|---|---|
+| Predict 80 ms (10 physics steps) | 28.9 ms | 2.2 ms | – |
+| One supervisor check | 169 ms | 12.2 ms | 0.000005 at most, 40 random situations |
+| Whole decision: predict, measure grip, drive, supervise | 199 ms | **20.7 ms** (99 % below 28.7) | same path within 0.13 mm after 376 m |
+
+**Problems & resolutions.** Compiling only the car model inside the supervisor gave just 181 -> 113 ms: the road look-up and the rescue commands around it were still single operations.
+The whole loop body had to go in.
+
+**Limits.** It needs a C++ compiler (here Visual Studio 2019 Build Tools, started through `vcvars64.bat`), and the first call takes one to two minutes; so it is not switched on by default, the two lines
+stand in the code. 21 ms is still just above 20 ms. For a car's computer PyTorch can export the same model as a C++ library (AOTInductor); not tried.
+
+**Next steps.** Measure on a quiet laptop; compile several time steps at once.
+

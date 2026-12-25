@@ -48,7 +48,8 @@ Limits
 * Commands that act late must be looked ahead of: 80 ms late and with noisy sensors 120 of 259 cars left the road,
   1 of 280 with the delay predictor (log WP92).
 * Tried in simulation only, with the exact position of the car and the whole map known.
-* One check takes about 0.16 s for one car, far too slow for 50 checks per second.
+* One check takes about 170 ms for one car.  Compiled it takes 12 ms, with the same results (log WP94):
+  ``supervisor.advance = torch.compile(supervisor.advance, dynamic=False)``; the first call then takes a minute.
 """
 
 from __future__ import annotations
@@ -170,22 +171,14 @@ class Supervisor:
         d_brk = rows((-action[:, 1]).clamp(min=0))
         s0, grip = rows(along), rows(self.grip)
         state = tuple(rows(x) for x in (along, lat, head, vx, vy, r, steer, thr, brk, ax, ay, steer_cmd * self.steer_max))
-        worst, first, now = torch.full_like(s0, -1e3), None, None
+        now = self._over(state, *self._road(place, state[0], state[3], self.steps[0])[2:]).view(n, -1)[:, 0]
+        worst, first, nobody = torch.full_like(s0, -1e3), None, torch.zeros_like(held)
         slip = slip_now = self._rear_slip(state)
         for i, dt in enumerate(self.steps):
-            bend, bend_ahead, w_left, w_right = self._road(place, state[0], state[3], dt)
-            limits = self._limits(state[3], state[9], state[10], grip)
-            to_steer, to_brk = self._rescue(state, limits, bend_ahead, w_left, w_right, offset, share)
-            to_thr = torch.zeros_like(to_brk)
+            state, worst, slip, command = self.advance(state, worst, slip, grip, place, offset, share,
+                                                       held if i < self.n_hold else nobody, (d_steer, d_thr, d_brk), dt)
             if i == 0:
-                now = self._over(state, w_left, w_right).view(n, -1)[:, 0]
-                first = torch.stack([to_steer / self.steer_max, -to_brk], 1).view(n, 2, k, 2)[:, 1]
-            if i < self.n_hold:
-                to_steer, to_brk = torch.where(held, d_steer, to_steer), torch.where(held, d_brk, to_brk)
-                to_thr = torch.where(held, d_thr, to_thr)
-            state = self._step(state, limits, to_steer, to_thr, to_brk, bend, dt)
-            worst = torch.maximum(worst, self._over(state, w_left, w_right))
-            slip = torch.maximum(slip, self._rear_slip(state))
+                first = torch.stack([command[0] / self.steer_max, -command[1]], 1).view(n, 2, k, 2)[:, 1]
         too_far = (state[0] - s0 + state[3] ** 2 / (grip * 9.81) - self.view_m).clamp(min=0.0)   # not stopped in view
         sideways = 5.0 * (state[2].abs() > 1.2).float()                    # ended across the road: a spin, never a rescue
         # Do not believe in catching a big slide: 0.1 x the peak slip beyond the limit counts like 0.5 m off the road.
@@ -193,6 +186,18 @@ class Supervisor:
         slide = 5.0 * (slip - slip_now.clamp(min=self.slip_k)).clamp(min=0.0)
         worst = (worst + too_far + sideways + slide).view(n, 2, k)
         return now, worst[:, 0], worst[:, 1], first
+
+    def advance(self, state, worst, slip, grip, place, offset, share, held, driver, dt):
+        """One time step of every rescue; the rows in ``held`` still get the driver's command.
+
+        One function without decisions in Python, so that a compiler can turn it into machine code (log WP94)."""
+        bend, bend_ahead, w_left, w_right = self._road(place, state[0], state[3], dt)
+        limits = self._limits(state[3], state[9], state[10], grip)
+        command = self._rescue(state, limits, bend_ahead, w_left, w_right, offset, share)
+        to_steer, to_brk = torch.where(held, driver[0], command[0]), torch.where(held, driver[2], command[1])
+        state = self._step(state, limits, to_steer, torch.where(held, driver[1], 0.0), to_brk, bend, dt)
+        return (state, torch.maximum(worst, self._over(state, w_left, w_right)),
+                torch.maximum(slip, self._rear_slip(state)), command)
 
     # ---- the car model ----------------------------------------------------------------------------------
     def _road(self, place, s, v, dt):
