@@ -495,7 +495,7 @@ def main() -> None:
         pool.append(random_track(rng, args.preset, name=f"train_{i}"))
         if (i + 1) % 100 == 0:
             print(f"  {i + 1} of {args.tracks} circuits ready", flush=True)
-    ds = pool[0].ds
+    ds = min(t.ds for t in pool)                  # the finest one: the first would leave it to the random seed (log WP99)
     n_generated = len(pool)                       # ids >= n_generated are real circuits: never refreshed
     if args.real_tracks:
         names = trainable_names(args.real_tracks)
@@ -544,9 +544,9 @@ def main() -> None:
         if first_new is not None:
             measure_new_inputs(ppo, first_new)
         ppo.ret_norm.load_state_dict(ck["ret_norm"])
-        # continue at the learning rate the driver ended with: a converged driver has very
-        # little exploration noise, so a fresh (larger) rate would change it far too abruptly
-        ppo.lr = float(ck.get("lr", ppo.lr))
+        # Start with tiny steps: the optimiser has no memory yet, so its first steps are as large as the learning
+        # rate allows, and a converged driver has very little noise. The rate finds its level within one update.
+        ppo.lr = 1e-5
         for g in ppo.opt.param_groups:
             g["lr"] = ppo.lr
         print(f"initialised from {args.init_from} ({ck.get('total_steps', 0):,} decisions of experience)", flush=True)
@@ -776,7 +776,9 @@ def main() -> None:
         sys.exit(EXIT_PAUSED)
     snapshots = sorted(run.glob("eval_[0-9]*.pt"))
     if len(snapshots) >= 5:
-        average_drivers([*snapshots[-4:], run / "latest.pt"], run / "average.pt")
+        # latest.pt is the fifth, unless the run ended on a snapshot (then it would count twice)
+        same = snapshots[-1].stem == f"eval_{it:05d}"
+        average_drivers(snapshots[-5:] if same else [*snapshots[-4:], run / "latest.pt"], run / "average.pt")
     (run / "FINISHED").write_text(f"update {it}, {ppo.total_steps} decisions, {hours:.2f} h\n")
     print(f"done: {run}", flush=True)
 

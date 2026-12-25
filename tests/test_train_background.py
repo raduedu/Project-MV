@@ -180,7 +180,8 @@ def test_background_circuits_are_the_ones_the_training_loop_used_to_make():
 
 
 def test_background_training_equals_training_that_waits(training, tmp_path, monkeypatch, capsys):
-    options = ["--iters", "5", "--eval-every", "3", "--refresh-every", "2", "--refresh-frac", "0.4"]
+    # seed 7: the mini driver finishes a lap, which the last checks need (most seeds do not; same result every time)
+    options = ["--iters", "5", "--eval-every", "3", "--refresh-every", "2", "--refresh-frac", "0.4", "--seed", "7"]
     said = {}
     assert training("background", *options) == 0
     said["background"] = capsys.readouterr().out

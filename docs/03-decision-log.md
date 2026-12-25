@@ -715,6 +715,6 @@ supersedes it — do not edit history.*
   `--history` and `--tell-grip` stay off. (4) An option is judged with at least two seeds for it and two without; a difference below 0.5 % from one run each is not a result.
   (5) No more long runs of this recipe: 450 updates reach the plateau.
 * **Why.** Runs that differ only in the seed lie up to 0.3 % (911) and 0.5 % (FS car) apart, as much as the options change. On the FS car the first edge run looked like a win on every set at
-  normal grip, and the second one took it back.
+  normal grip, and the second one took it back. *Correction, same day (WP99): the two FS pairs also differed in track resolution, so the 0.5 % is not luck alone; the decision does not depend on it.*
 * **What would change it.** An idea that promises more than 1 %, or a car whose sensors see the track edges but not the centre line: then the edges are needed for another reason than lap time.
 

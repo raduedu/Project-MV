@@ -194,6 +194,7 @@ class PPO:
                 self.noise = list(coloured_noise(cfg.noise_beta, 1024, (env.n, env.num_actions), env.device))
             action, logp, value = net.act(self.obs, noise=self.noise.pop()) if cfg.noise_beta else net.act(self.obs)
             obs, rew, term, trunc, info = env.step(action)
+            stats["reward"] += float(rew.mean()) / cfg.rollout_steps      # before the value of cut episodes is added
             if "final_obs" in info:
                 ids = info["done_ids"]
                 # An episode cut off by the clock is not a failure: add the value of
@@ -209,7 +210,6 @@ class PPO:
             self.obs = obs
             stats["speed"] += float(info["speed"].mean()) / cfg.rollout_steps
             stats["progress_m"] += float(torch.nan_to_num(info["progress"]).sum())
-            stats["reward"] += float(rew.mean()) / cfg.rollout_steps
             net.obs_norm.update(obs)
         self.total_steps += cfg.rollout_steps * env.n
         return stats

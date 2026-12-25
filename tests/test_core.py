@@ -688,11 +688,12 @@ def test_final_noise_lowers_the_exploration_noise_over_the_run(tmp_path, monkeyp
     expected = [0.16 * (0.01 / 0.16) ** (i / 5) for i in range(5)]     # equal ratios; 0.01 is reached at the end of the budget
     assert noise == pytest.approx(expected, rel=0.03)
     run = tmp_path / "runs" / "t"                                      # the finished run also gets its averaged driver
-    parts = [torch.load(p, weights_only=False)["model"] for p in [*sorted(run.glob("eval_*.pt"))[-4:], run / "latest.pt"]]
+    assert (run / "eval_00005.pt").exists()                            # it ended on a snapshot: latest.pt is no fifth driver
+    parts = [torch.load(p, weights_only=False)["model"] for p in sorted(run.glob("eval_*.pt"))]
     mean = torch.load(run / "average.pt", weights_only=False)["model"]
     key = "actor.0.weight"
     assert not torch.equal(parts[0][key], parts[-1][key])
-    assert torch.allclose(mean[key], sum(p[key] for p in parts) / 5, atol=1e-7)
+    assert len(parts) == 5 and torch.allclose(mean[key], sum(p[key] for p in parts) / 5, atol=1e-7)
     load_policy(run / "average.pt")
     assert train.scheduled_noise(0.16, 0.01, 1.0) == pytest.approx(0.01)
     monkeypatch.setattr(sys, "argv", [*common, "--final-noise", "0.01"])
@@ -772,3 +773,45 @@ def test_symmetric_driver_sees_and_drives_the_mirror_image(car, tmp_path):
     act_m, _, value_m = net.act(obs[:, order] * sign, deterministic=True)
     assert act.abs().max() > 1e-4
     assert torch.allclose(act_m, act * flip, atol=1e-5) and torch.allclose(value_m, value, atol=1e-5)
+
+
+def test_the_random_seed_does_not_choose_the_track_resolution(monkeypatch, tmp_path):
+    """WP99: the first circuit of the pool used to decide it, so two seeds trained on different circuits AND resolutions."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import train
+
+    class Enough(Exception):
+        pass
+
+    def batch(pool, ds, **_):
+        seen.append((pool[0].ds, ds))
+        raise Enough
+
+    seen = []
+    monkeypatch.setattr(train, "ROOT", tmp_path)
+    monkeypatch.setattr(train, "PAUSE_FLAG", tmp_path / "PAUSE")
+    monkeypatch.setattr(train, "keep_awake", lambda: None)
+    monkeypatch.setattr(train, "TrackBatch", batch)
+    for seed in range(4):
+        monkeypatch.setattr(sys, "argv", ["train.py", "--vehicle", "fs_generic_ev", "--preset", "fs+circuit", "--device", "cpu",
+                                          "--envs", "8", "--tracks", "8", "--name", f"t{seed}", "--seed", str(seed)])
+        with pytest.raises(Enough):
+            train.main()
+    assert max(first for first, _ in seen) > 0.9                       # a coarse circuit did come first
+    assert all(ds == pytest.approx(0.5, abs=0.01) for _, ds in seen)
+
+
+def test_the_logged_reward_is_the_reward(car):
+    """WP99: the value added to episodes cut off by the clock went into the log as if it had been earned."""
+    env = RacingEnv(car, TrackBatch(random_tracks(2, seed=2, cfg="fs"), ds=0.5), 16, EnvConfig(max_episode_s=0.2), device="cpu", seed=1)
+    ppo, earned, step = PPO(env, PPOConfig(rollout_steps=12, epochs=1, minibatches=1, hidden=(16, 16))), [], env.step
+
+    def spy(action):
+        out = step(action)
+        earned.append(float(out[1].mean()))
+        return out
+
+    env.step = spy
+    ppo.net.value = lambda obs: torch.full((len(obs),), 50.0)
+    assert ppo.collect()["reward"] == pytest.approx(sum(earned) / 12, abs=1e-5)
