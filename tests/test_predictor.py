@@ -10,10 +10,11 @@ from pathlib import Path
 
 import torch
 
+from mv.control.grip import GripMeter
 from mv.control.predictor import DelayPredictor
 from mv.control.scripted import ScriptedDriver
 from mv.envs.racing_env import EnvConfig, RacingEnv
-from mv.rl.evaluate import eval_config
+from mv.rl.evaluate import eval_config, evaluate
 from mv.sim.vehicle_sim import VehicleSim
 from mv.track.generator import random_tracks
 from mv.track.track import TrackBatch
@@ -86,3 +87,25 @@ def test_with_a_predictor_a_late_car_drives_like_one_without_delay():
     apart = max(float((a[:, :2] - b[:, :2]).norm(dim=1).max()) for a, b in zip(with_predictor[4:], path))
     assert apart < 0.05                                  # metres; a predictor that forgets the sent commands: 17 m
     assert len(without) < 200                            # without prediction the same driver leaves the track
+
+
+def test_the_grip_is_found_while_driving_even_with_late_commands():
+    env = make_env(10)                                   # 80 ms
+    env.sim.grip[:] = torch.tensor([0.72, 0.97, 1.06])
+    meter = GripMeter(env)
+    drive(env, DelayPredictor(env, 0.08, meter), 14.0)
+    assert (meter.grip - env.sim.grip).abs().max() < 0.004     # commands taken 8 ms too early or too late give 0.005-0.009
+
+
+def test_the_evaluation_tells_the_driver_the_measured_grip():
+    env = make_env(0)
+    at, heard = env.obs_layout["car_desc"].start + 2, []
+
+    class Listener(ScriptedDriver):
+        def act(self, obs, *a, **k):
+            heard.append(obs[:, at].clone())
+            return super().act(obs, *a, **k)
+
+    evaluate(Listener(env), env.vp, env.tracks.tracks, "cpu", laps=1, cfg=EnvConfig(), grip=0.93, bold=1.04)
+    told = heard[375] / float(env.car_desc[2])           # after 15 s, as a share of the car file's grip
+    assert (told - 1.04 * 0.93).abs().max() < 0.01

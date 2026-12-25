@@ -3411,3 +3411,107 @@ Drivers with memory or opponents are refused with an error.
 
 **Next steps.** Measure the real delay and how much it varies. Then a faster car model, and the FS car. D-053 stands: this removes one of its reasons, not all.
 
+## WP90 — The car measures its own grip while driving ✅ (measured in simulation)
+
+**Objective.** Two things failed when the real grip was not what we believed: the boldness dial (WP87) and the delay predictor on the FS car. Find the real grip while driving.
+
+**First, the FS car with late commands** (WP89 had only tested the 911). `fs_v5_sym/average`, 12 FS-style tracks, strict, tracks finished:
+
+| Delay | No predictor | Predictor | Predictor, real grip 10 % lower than believed |
+|---|---|---|---|
+| 40 ms | 6 | 12 | 12, 0.9 % slower |
+| 80 ms | 0 | 12 | **11**, 1.8 % slower |
+| 160 ms | 0 | 12 | **11**, 3.3 % slower |
+
+Telling the FS driver another grip hardly matters (-0.07 % at best): the dial is worth something for the 911 only.
+
+**Approach.** *What others do:* [LLA-MPC](https://arxiv.org/abs/2505.19512) keeps a bank of car models and trusts the one that best explained the last 0.2 s;
+others use a Kalman filter ([Dallas et al.](https://arxiv.org/abs/2304.12263)). We already have an exact and fast car model, so the bank is the shorter way.
+`mv/control/grip.py`: 12 simulated copies of the car with grip 0.60 to 1.15 repeat the last 0.2 s with the commands that really acted. The copy that ends closest to the
+real car is right; between two copies a parabola gives the value. Older comparisons lose half their weight in 2 s. The paper picks the best of 10 000-20 000 random models
+over 0.2 s; we vary only the grip and remember longer, which is calmer under noise.
+
+**Accuracy.** FS car, grip suddenly changed after 20 s to 0.85, 0.92 or 1.08: typical error 0.002-0.004, found within 2-7 s. With sensor noise and 5 % more mass:
+0.007-0.010, 3-12 s. With commands 80 ms late the error stays below 0.004, and 8 ms of wrong delay costs less than 0.01.
+
+**Use 1, delay predictor.** FS car, 24 tracks finished (lap time against no delay):
+
+| Case | Believed grip, 80 ms | Measured, 80 ms | Believed, 160 ms | Measured, 160 ms |
+|---|---|---|---|---|
+| Real grip 0.90 | 23 | **24**, +0.03 % | 22 | **24**, +0.04 % |
+| Real grip 0.85 | 17 | **24**, +0.01 % | 6 | **24**, +0.02 % |
+| Real grip 1.08 | 24, +0.30 % | 24, -0.01 % | 24, +0.55 % | 24, +0.01 % |
+| 0.90, noise, 5 % more mass | 21 | **24**, +0.10 % | 17 | **24**, +0.24 % |
+
+**Use 2, boldness.** Told grip = 1.04 x measured. The factor was chosen with `ab_lam98_s1/average` on the 15 other circuits (1.08 is faster there but loses 2 of 15), then fixed and confirmed
+on two other drivers. 911, strict; "before" = told the car file's grip:
+
+| Driver | Real grip | 7 circuits before | 7 circuits now | 15 others | Finished before / now (of 22) |
+|---|---|---|---|---|---|
+| `ab_ctrl_s3/average` | 0.88 | 5 of 7 | 845.44 s | -0.87 % | 17 / **22** |
+| | 0.92 | 833.91 s | 833.39 s | +0.01 % | 22 / 22 |
+| | 1.00 | 815.63 s | **814.12 s** | -0.22 % | 22 / 22 |
+| | 1.05 | 809.08 s | **803.17 s** | -0.59 % | 22 / 22 |
+| `ab_edge_s2/average` | 0.88 | 6 of 7 | 842.62 s | -0.50 % | 20 / **22** |
+| | 0.92 | 830.54 s | 831.57 s | 0.00 % | 22 / 22 |
+| | 1.00 | 815.12 s | **812.46 s** | -0.31 % | 22 / 22 |
+| | 1.05 | 808.74 s | **801.11 s** | -0.83 % | 22 / 22 |
+
+With 5 % more mass and sensor noise together it finishes all 22 in 7 of these 8 cases (21 in the other: `ab_ctrl_s3` at 0.88) and is
+0.02-0.71 % faster over the 7 circuits in 7 of them (`ab_edge_s2` at 0.92: 0.09 % slower).
+
+**Compared with learning from lap to lap.** 10 laps on the 22 circuits, `ab_lam98_s1/average`, change of the last lap against told 1.00:
+
+| Rule | Real grip 0.92 | 1.00 | 1.05 |
+|---|---|---|---|
+| Told 1.06, fixed | +0.53 %, 129 times off, 4 circuits not finished | -0.29 % | -0.49 % |
+| +0.02 after a faster lap, -0.03 after a slower one or an off | +0.08 %, 5 off | +0.35 % | -0.18 % |
+| "Climb": keep the best value, try 0.02 more after each best lap, step down after an off | +0.06 %, 5 off | **-0.30 %** | **-0.71 %** |
+| (told 1.00, fixed) | 60 off, 2 not finished | – | – |
+
+"Climb" works and needs no car model, but it needs laps. It is kept as the fallback (D-056), not built. The simple up/down rule fails: a lap that is slower by chance pulls it down.
+
+**Limits.** All in our own simulator, whose car the meter knows exactly apart from the errors we added. No recorded drive from Assetto Corsa exists to test it on. It shows
+nothing on a straight (the last value stays). Not connected to `mv/ac/driver.py` yet.
+
+**Next steps.** The owner records one drive with `scripts/ac_drive.py`; then check on it that the measured grip is steady. After that connect it to the game driver.
+
+## WP91 — A safety supervisor that stops the car when its driver goes mad 🟡 (large gain in simulation; not perfect, far too slow for a real car)
+
+**Objective.** The learned driver is bold on purpose, so something else must keep the car on the track. Pass rule, set beforehand: with 10 % less grip than the car file, no
+recoverable fault takes the car off the track (all four wheels outside, FS rule D 10.1.5), for at most 5 % lap time at normal and low grip.
+
+**Approach.** *What others do:* let the clever driver drive, keep a simple rescuer ready, and simulate all the time whether the rescue would still work
+([Tearle et al. 2021](https://arxiv.org/abs/2102.11907) on small race cars; the family is described in [Hobbs et al.](https://arxiv.org/abs/2110.03506)).
+`mv/control/supervisor.py` asks every 0.02 s: "if I allow this command for 0.06 s, can I still brake and steer to a stop on the road?" It tries 15 rescues with its own
+simple car model and 85 % of the grip. If none works, it takes over. It never sees what the driver thinks. One agent built it, I tested it separately.
+
+**Round 1: failed.** 31 of 1500 broken drivers left the track (without supervisor 564 of 600), and laps cost 5.4 % at low grip.
+
+**Problems & resolutions (round 2).**
+* *It believed in impossible rescues.* In 25 of 31 losses the rear tyres were past the slip angle of most grip. A rescue now counts only below that angle, the "safe driving envelope" of
+  [Brown, Funke, Erlien and Gerdes 2016](https://ddl.stanford.edu/sites/g/files/sbiybj25996/files/media/file/brown_safe_driving_envelopes_2016_0.pdf). Alone: 31 -> 4.
+* *It gave the car back to the broken driver*, up to 41 times in one loss. It now recognises a broken driver (the same steering twice for 0.09 s, a steering jump, a pedal that does not
+  react) and stops the car for good. Alone: 31 -> 4. No false alarm in 512 healthy runs.
+* *It saw bends too late:* the road was read at the start of each time step. Half a step further ahead fixed a hairpin and made healthy laps faster.
+* *Dead end:* "the supervisor is in control too often" does not tell a healthy driver from a broken one.
+
+**Round 2** (FS car, 60 unseen tracks, real grip 0.9, five kinds of fault): **0 of 1500** left the track (1408 without). Lap time +1.4 % at grip 1.0, +2.2 % at 0.9.
+
+**Own check: the rule is not met for faults it does not know.** Another driver (`fs_v4_circuits/best`), 40 new tracks, seven faults, four of them new: steering the wrong way, reacting 0.3 s late,
+shaky steering, full lock. I also connected the grip meter (WP90): the supervisor then plans with at most 0.94 x the measured grip, never with more than before.
+Cars that left the track after the fault (cars already outside before it are not counted):
+
+| Real grip | No supervisor | Supervisor | With grip meter |
+|---|---|---|---|
+| 1.0 | 260 of 271 | 1 of 280 | 1 of 280 |
+| 0.9 | 259 of 271 | 3 of 280 | **1 of 280** |
+| 0.765 | 245 of 252 | 59 of 226 | **2 of 278** |
+
+At grip 0.9 and 1.0 the losses are all "wrong way" and "0.3 s late": the commands look healthy, so no alarm fires, and the last rescue comes too late. The worst car was 0.7 m outside.
+At 0.765 the meter still ended at 0.80; it now goes down to 0.60.
+
+**Limits.** One check takes 156 ms; 5 ms are needed. Tried only in simulation, with exact position and speed and the whole map known; no sensor noise, no delay.
+**So it does not go on the real car.** On that car it would also need an independent emergency brake.
+
+**Next steps.** (1) Sensor noise and late commands, together with the delay predictor (WP89). (2) A rescue that starts earlier when the driver repeatedly needs one. (3) Compiled code.

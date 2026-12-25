@@ -697,3 +697,14 @@ supersedes it — do not edit history.*
 * **What would change it.** A mix of PPO and the exact gradient that beats 815.4 s over the 7 circuits without more crashes, or a
   model-predictive controller that beats the learned driver by 1 % and still finishes with 10 % wrong grip.
 
+### D-056 — The driver is told 1.04 times the grip that is measured while driving
+
+* **Context.** Telling the driver a higher grip than the car file's makes it faster (WP87), but any fixed number is wrong as soon as the real grip changes.
+* **Decision.** (1) In simulation and in the game the target is: told grip = 1.04 x measured grip (`mv/control/grip.py`, `scripts/evaluate.py --bold 1.04`). It stays
+  an option: training and the standard battery keep the car file's number, so results stay comparable. (2) The delay predictor and the safety
+  supervisor use the measured grip too. (3) The supervisor may only ever *lower* its grip because of the meter, never raise it above its fixed value.
+* **Why.** Measured on three drivers and 22 circuits: faster at normal and high grip (0.2-0.9 %), and it finishes circuits that the fixed number loses at low grip.
+  It answers within seconds; the best lap-by-lap rule needs several laps for the same result.
+* **Open.** The meter compares with our own car model. In Assetto Corsa and on a real car the model is less exact, so part of its error will be read as grip.
+* **What would change it.** A recorded drive on which the measured grip jumps around or is clearly wrong; then the lap-by-lap rule of WP90 is the fallback, since it needs no model.
+

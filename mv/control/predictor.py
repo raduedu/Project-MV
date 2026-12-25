@@ -48,22 +48,28 @@ class DelayPredictor:
     ``delay_s`` is the whole delay, from the moment the sensors measure to the moment the wheels get the
     command; it must be measured on the real system.
     ``self.car`` is the car we *believe* in (its ``grip``, ``mass_scale``, ... may be set to better estimates).
+    ``meter``: a :class:`mv.control.grip.GripMeter` that keeps the believed grip right while driving.
     """
 
-    def __init__(self, env: RacingEnv, delay_s: float):
+    def __init__(self, env: RacingEnv, delay_s: float, meter=None):
         if env.hist_len or env.cfg.lap_memory or env.cfg.opponents:
             raise ValueError("DelayPredictor predicts the car, not a driver's memory or its opponents")
         self.car = VehicleSim(env.vp, env.n, env.device, env.sim.dt, env.cfg.downshift_frac)
         # shortcut: the delay is rounded to whole physics steps (8 ms); interpolate if 4 ms ever matters
         steps = round(delay_s / env.sim.dt)
         nothing = torch.zeros(env.n, device=env.device)
-        self.on_the_way = deque([(nothing, nothing, nothing)] * steps, maxlen=steps)     # oldest first
+        self.on_the_way = deque([(nothing, nothing, nothing)] * steps)     # oldest first
+        self.meter = meter
 
     def sent(self, steer: torch.Tensor, throttle: torch.Tensor, brake: torch.Tensor, held_s: float) -> None:
         """Remember a command that was just sent and stays the same for ``held_s`` seconds.
 
         One value per car, exactly as the car gets them: steering -1..1, pedals 0..1, after any filter."""
-        self.on_the_way.extend([(steer, throttle, brake)] * round(held_s / self.car.dt))
+        for _ in range(round(held_s / self.car.dt)):
+            self.on_the_way.append((steer, throttle, brake))
+            arrives = self.on_the_way.popleft()                    # the oldest one reaches the wheels in the meantime
+            if self.meter:
+                self.meter.acted(*arrives, self.car.dt)
 
     def state_ahead(self, measured: VehicleSim) -> VehicleSim:
         """The believed car at the moment the next command will arrive."""
@@ -78,6 +84,8 @@ class DelayPredictor:
     def observe(self, env: RacingEnv) -> torch.Tensor:
         """The driver's usual observation, but of the car at the moment its command will arrive."""
         measured, place = env.sim, {name: getattr(env, name) for name in _PLACE_ON_TRACK}
+        if self.meter:
+            self.car.grip = self.meter.look(measured)
         env.sim = self.state_ahead(measured)
         try:
             # the track search looks one decision ahead at a time, so repeat it for a longer delay

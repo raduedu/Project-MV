@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import torch
 
+from mv.control.grip import GripMeter
 from mv.envs.racing_env import EnvConfig, RacingEnv
 from mv.track.track import Track, TrackBatch
 from mv.vehicle.params import VehicleParams
@@ -64,7 +65,7 @@ def eval_config(base: EnvConfig | None = None, max_time_s: float = 900.0, strict
 @torch.no_grad()
 def evaluate(net, vp: VehicleParams, tracks: list[Track], device, laps: int = 2, cfg: EnvConfig | None = None,
              record: bool = False, blind: bool = False, grip: float = 1.0,
-             min_avg_speed: float = 8.0, strict: bool = True) -> list[LapResult]:
+             min_avg_speed: float = 8.0, strict: bool = True, bold: float | None = None) -> list[LapResult]:
     """Drive ``laps`` laps on each track with the deterministic policy.
 
     A run is abandoned as "slow" once its average speed since the start is below
@@ -74,6 +75,7 @@ def evaluate(net, vp: VehicleParams, tracks: list[Track], device, laps: int = 2,
     ``blind`` = a number: the car sees the track (preview and lidar) only that many metres ahead,
     like a real car's sensors with no map (race bot, WP60). ``blind=True`` shortens the track preview to 40 m to mimic a first lap on an
     unknown track.  ``grip`` scales tyre grip (e.g. 0.9 for a dusty track).
+    ``bold``: measure the grip while driving (:class:`mv.control.grip.GripMeter`) and tell the driver ``bold`` times that.
     """
     # enough time for every lap at a crawl of 15 m/s (54 km/h): 900 s was too short for 2 laps of the
     # 20.8 km Nordschleife - a clean driver was stopped by "timeout" in lap 2 (WP60)
@@ -88,12 +90,12 @@ def evaluate(net, vp: VehicleParams, tracks: list[Track], device, laps: int = 2,
     if device.type == "cpu":
         torch.set_num_threads(1)          # tiny tensors: threading overhead costs more than it gains
     try:
-        return _run(net, vp, tracks, device, laps, cfg, record, blind, grip, min_avg_speed)
+        return _run(net, vp, tracks, device, laps, cfg, record, blind, grip, min_avg_speed, bold)
     finally:
         torch.set_num_threads(threads)
 
 
-def _run(net, vp, tracks, device, laps, cfg, record, blind, grip, min_avg_speed) -> list[LapResult]:
+def _run(net, vp, tracks, device, laps, cfg, record, blind, grip, min_avg_speed, bold) -> list[LapResult]:
     batch = TrackBatch(tracks, device=device, ds=cfg_ds(tracks))
     env = RacingEnv(vp, batch, len(tracks), cfg, device=device)
     env.fixed_start = (0, 0.0)
@@ -102,6 +104,7 @@ def _run(net, vp, tracks, device, laps, cfg, record, blind, grip, min_avg_speed)
     view = (40.0 if blind is True else float(blind)) if blind else None
     if view:
         env.set_view(view)
+    meter = GripMeter(env) if bold else None
     n = env.n
     active = torch.ones(n, dtype=torch.bool, device=env.device)
     lap_times: list[list[float]] = [[] for _ in range(n)]
@@ -119,8 +122,14 @@ def _run(net, vp, tracks, device, laps, cfg, record, blind, grip, min_avg_speed)
     max_steps = int(cfg.max_episode_s / cfg.control_dt)
     for _step in range(max_steps):
         action = _act_per_car(net, obs)
+        if meter:                         # heard one decision (0.04 s) later; grip changes far more slowly
+            env.desc_factor[:, 2] = bold * meter.look(env.sim)
         # read state that step() would overwrite when an episode ends
         obs, _rew, term, trunc, info = env.step(action)
+        if meter:
+            pedal = action.clamp(-1, 1)[:, 1]
+            steer = env.steer_cmd if cfg.steer_filter_s > 0 else action.clamp(-1, 1)[:, 0]
+            meter.acted(steer, pedal.clamp(min=0), (-pedal).clamp(min=0), cfg.control_dt)
         done = term | trunc
         live = active & ~done
         dist = torch.where(live, env.s_total, dist)

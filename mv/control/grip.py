@@ -1,0 +1,76 @@
+"""Grip meter: how much grip is there right now?  Found from how the car moves, while it drives.
+
+Why it is needed
+----------------
+Dust, temperature and tyre wear change the grip by several percent, and no sensor shows it.  A driver
+that believes in too much grip runs wide; one that believes in too little is slow.
+
+How it works
+------------
+We know which commands acted on the car, and how it moved.  So several simulated copies of the car,
+each with a different grip, drive the last 0.2 s again from the state measured back then.  The copy that
+ends closest to the real car has the right grip.  Older comparisons slowly lose weight (half after 2 s),
+so the answer follows a change within a few seconds, but a single bad measurement hardly moves it.
+Trusting the best of a bank of models is the idea of LLA-MPC (Al-Sunni et al. 2025, arXiv 2505.19512).
+
+What limits it: only a car near its limit shows its grip.  On a straight the last answer is kept.  And any
+other error of the simulated car (mass, downforce) is partly mistaken for grip: 5 % more mass gave 0.01.
+"""
+
+from __future__ import annotations
+
+import torch
+
+from mv.control.predictor import _CAR_STATE
+from mv.sim.vehicle_sim import VehicleSim
+
+__all__ = ["GripMeter"]
+
+# shortcut: grip of the car file x 0.60 to 1.15 (tested: 0.70 to 1.08); add lower values before driving on ice
+BANK = (0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15)
+STEP = 0.05                                          # distance between two neighbours in the bank
+WINDOW_S = 0.2                                       # the copies drive this long before they are compared
+HALF_LIFE_S = 2.0                                    # after this time a comparison counts half
+SCALE = {"vx": 0.1, "vy": 0.1, "r": 0.02}            # m/s, m/s, rad/s: differences that count the same
+
+
+class GripMeter:
+    """At every decision: ``grip = meter.look(env.sim)``, then ``meter.acted(...)`` for the commands that acted.
+
+    ``grip`` is a share of the grip in the car file (1.0 = as in the file), one value per car."""
+
+    def __init__(self, env):
+        self.n, self.k, dev = env.n, len(BANK), env.device
+        self.bank = torch.tensor(BANK, device=dev)
+        self.copies = VehicleSim(env.vp, self.n * self.k, dev, env.sim.dt, env.cfg.downshift_frac)
+        self.copies.grip[:] = self.bank.repeat(self.n)
+        self.steps = round(WINDOW_S / env.sim.dt)
+        # start with a weak belief in the car file: any real evidence outweighs it
+        self.error = 1e-3 * ((self.bank - 1.0) / STEP).pow(2).repeat(self.n, 1)
+        self.grip = torch.ones(self.n, device=dev)
+        self.was, self.commands = None, []
+
+    def acted(self, steer: torch.Tensor, throttle: torch.Tensor, brake: torch.Tensor, held_s: float) -> None:
+        """A command that acted on the car for ``held_s`` seconds (as the car got it, see ``DelayPredictor.sent``)."""
+        self.commands.extend([(steer, throttle, brake)] * round(held_s / self.copies.dt))
+
+    def look(self, measured: VehicleSim) -> torch.Tensor:
+        """Compare with the measured car (once per window) and return the grip."""
+        if self.was is None or len(self.commands) >= self.steps:
+            if self.was is not None:
+                self._compare(measured)
+            self.was, self.commands = {name: getattr(measured, name).clone() for name in _CAR_STATE}, []
+        return self.grip
+
+    def _compare(self, measured: VehicleSim) -> None:
+        for name, value in self.was.items():
+            setattr(self.copies, name, value.repeat_interleave(self.k, 0))
+        for command in self.commands:
+            self.copies.step(*(x.repeat_interleave(self.k) for x in command))
+        miss = sum(((getattr(self.copies, name).view(self.n, self.k) - getattr(measured, name)[:, None]) / unit).pow(2)
+                   for name, unit in SCALE.items())
+        self.error = self.error * 0.5 ** (WINDOW_S / HALF_LIFE_S) + miss.clamp(max=100.0)     # a jolt must not count for ever
+        # the lowest point of a parabola through the best copy and its two neighbours lies between the bank's values
+        best, car = self.error.argmin(1).clamp(1, self.k - 2), torch.arange(self.n, device=self.error.device)
+        below, at, above = (self.error[car, best + j] for j in (-1, 0, 1))
+        self.grip = self.bank[best] + STEP * (0.5 * (below - above) / (below - 2 * at + above).clamp(min=1e-9)).clamp(-1, 1)

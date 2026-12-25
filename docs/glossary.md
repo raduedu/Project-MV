@@ -79,6 +79,8 @@ topic. Where a term has a symbol in the code it is given in `code font`.
 | Lateral offset `lat` | How far the car is to the left (+) or right (−) of the centre line. |
 | Heading error | Angle between the car's direction and the track's direction. |
 | Track preview / lookahead | Curvature and width of the track at set distances ahead. |
+| Safety supervisor | A second program between driver and car. It takes over when a command would make it impossible to stop the car on the road (WP91). |
+| Grip meter | Finds the real grip while driving: simulated copies of the car with different grip repeat the last 0.2 s, and the copy that ends closest to the real car is right (WP90). |
 | Told grip (boldness dial) | The grip number the driver is told. Raising it a little above the real grip makes the driver bolder, lowering it more careful, without any training (WP87). |
 | Track-edge points | The left and right track edge ahead given to the driver as a row of points in its own view, like the lines on a map. Shows where an apex is and how two corners follow each other (WP85). |
 | Blind lap | A lap with the preview cut to sensor range, as on a first lap of an unknown track. |

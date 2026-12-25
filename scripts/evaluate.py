@@ -97,6 +97,8 @@ def main() -> None:
     ap.add_argument("--grip", type=float, default=1.0, help="tyre grip multiplier")
     ap.add_argument("--told-grip", type=float, default=1.0,
                     help="boldness: the grip the driver is TOLD, as a multiple of the car's (try 1.03-1.06; log WP87)")
+    ap.add_argument("--bold", type=float,
+                    help="measure the grip while driving and tell the driver this many times it (1.04 is best so far; log WP90)")
     ap.add_argument("--no-plots", action="store_true")
     ap.add_argument("--no-save-laps", action="store_true",
                     help="do not save the fastest flying lap of each driver per track for replay (runs/laps)")
@@ -130,12 +132,13 @@ def main() -> None:
     for name, drv in drivers.items():
         print(f"running {name} driver on {len(tracks)} tracks ...", flush=True)
         all_res[name] = evaluate(drv, vp, tracks, "cpu", laps=args.laps, cfg=cfg,
-                                 record=not (args.no_plots and args.no_save_laps), blind=args.blind, grip=args.grip)
+                                 record=not (args.no_plots and args.no_save_laps), blind=args.blind, grip=args.grip, bold=args.bold)
         if not args.no_save_laps:
             from mv.laps import laps_from_result, save_lap
             label = "rule-based driver" if name == "scripted" else f"{args.policy.parent.name} ({args.policy.stem})"
             cond = " ".join(x for x in ("blind" if args.blind else "", f"grip x{args.grip:g}" if args.grip != 1 else "",
-                                      f"told grip x{args.told_grip:g}" if args.told_grip != 1 else "") if x)
+                                      f"told grip x{args.told_grip:g}" if args.told_grip != 1 else "",
+                                      f"told measured grip x{args.bold:g}" if args.bold else "") if x)
             for r, t in zip(all_res[name], tracks):
                 laps = laps_from_result(r, t, vp.name, label + (f" [{cond}]" if cond else ""),
                                         "rule-based" if name == "scripted" else "learned",
