@@ -209,7 +209,7 @@ def result_of(job: Future):
     try:
         return job.result()
     except OSError as e:
-        # A laptop short of memory could not pass the result on and lost a run at update 270 (WinError 1450, log WP86).
+        # A laptop short of memory could not pass the result on and lost a run at update 360 (WinError 1450, log WP86).
         # Both kinds of job may be done twice; if the cause is a real one, the error comes back here.
         print(f"  background job failed ({e}): doing it again in the trainer", flush=True)
         return job.again()

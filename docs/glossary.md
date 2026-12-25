@@ -150,3 +150,4 @@ topic. Where a term has a symbol in the code it is given in `code font`.
 | Run-off | Empty space beside the track: what stops a car safely when the software is wrong. |
 | Hardware in the loop | The real computer and actuators, with a simulator playing the car. |
 | Dead time (delay) | Time between something happening and the car's reaction to it. |
+| Delay predictor | Drives a simulated copy of the car through the commands that are still on their way, and shows the driver that future car (WP89). |

@@ -3310,7 +3310,7 @@ other jobs. Alone it passes 3 times out of 3, and this change does not touch tha
 
 ## WP86 — A training run died because the laptop was overloaded; now it redoes the lost piece ✅
 
-**Objective.** `ab_lam98_s2` stopped at update 270 with `WinError 1450: Insufficient system resources`. Find out why and make it survivable.
+**Objective.** `ab_lam98_s2` stopped at update 360 with `WinError 1450: Insufficient system resources`. Find out why and make it survivable.
 
 **Approach.** The error file shows where: a background process had finished its work, but Windows could not pass the result back to the trainer.
 At that moment two trainings, the full test suite (4 processes) and three analysis jobs were running. So this was overload,
@@ -3320,7 +3320,7 @@ not the training setting under test, and I caused it by starting the test suite 
 because the trainer still holds the random generator as it was before the job. An error in the work itself still stops the run and is shown.
 
 **Verification.** New test: a run whose background circuits are all lost ends with exactly the same drivers as an undisturbed run. The run itself was
-set back to "resumable" and continues from its save at update 270.
+set back to "resumable" and continues from its save at update 350. (First written here as 270; corrected the same night from the run's own log.)
 
 **Limit.** The runs that were already going (`ab_ctrl_s3`, `ab_edge_s2`) still use the old code.
 **What we learned.** A test suite next to two trainings needs 20 minutes instead of 4, breaks a test that measures real time, and can end a training.
@@ -3372,4 +3372,42 @@ steering, pedals and yaw rate. Now the grown driver first drives 100 decisions (
 is a quarter at twice the speed and PPO scores it the same way; memory and edge inputs arrive with a spread of 0.4 to 2.5.
 
 **Next steps.** `ab_steer_s1`, `ab_tell_s1`, `ab_hist_s1`, each against the three controls, also at told grip x1.05.
+
+## WP89 — A delay predictor lets our drivers survive a real car's command delay ✅ (measured in simulation)
+
+**Objective.** On a real car a command acts 50-150 ms after the measurement it is based on. Both our drivers crash with 80 ms (WP74), one of the
+reasons for D-053. Can prediction fix that without new training? Pass rule, set beforehand: 5 of 5 circuits at 80 ms with
+10 % less grip than believed, at most 1 % slower.
+
+**Approach.** *What others do:* the ETH miniature race cars simulate the car forward over the delay
+([Liniger et al. 2015](https://arxiv.org/abs/1711.07300)); TUM's drifting car replays the commands already sent
+([2606.27914](https://arxiv.org/abs/2606.27914)); AMZ reports about 300 ms ([1905.05150](https://arxiv.org/abs/1905.05150)).
+*Why it works:* everything that will happen during the delay was already sent, so it is known. `mv/control/predictor.py` starts from the measured car, drives a
+simulated copy through the commands still on their way (125 steps per second), and shows the driver *that* car. The driver itself is unchanged.
+One agent built and measured it; I read the code and repeated the main claim with a separate script on other circuits and another driver.
+
+**Verification.** `multi_v14_long/best`, 911 GT3 RS, 5 circuits of WP74, strict. Change of the flying laps against the same car without delay:
+
+| Case | 40 ms | 80 ms | 120 ms |
+|---|---|---|---|
+| No predictor | **0/5** | **0/5** | **0/5** |
+| Predictor, exact model | 5/5, 0.00 % | 5/5, 0.00 % | 5/5, 0.00 % |
+| Real grip 10 % lower than believed | 5/5, +0.23 % | **5/5, +0.38 %** | 5/5, +0.55 % |
+| Mass 5 % higher | 5/5, +0.04 % | 5/5, +0.02 % | 5/5, +0.03 % |
+| Sensor noise, 3 seeds | 15/15, -0.02 % | 15/15, +0.01 % | 15/15, 0.00 % |
+| Less grip, more mass and noise together | 5/5, +0.18 % | 5/5, +0.35 % | 5/5, +0.59 % |
+| Tracker at 100 % speed, with predictor | 5/5 | 5/5 | 5/5 |
+
+Own check: 6 other generated circuits, another driver (`ab_lam98_s1/average`), 80 ms. Without predictor 0 of 6. With it 6 of 6: -0.02 % with the exact
+model, +0.10 % with 10 % less grip than believed.
+
+**Problems & resolutions.**
+* *An earlier attempt failed (0/5):* it predicted, but forgot the commands on their way. Replaying them is the whole trick; both tests fail without it.
+* *Is the test without predictor unfair?* Showing the driver the action that is really acting gives 1/5 at 40 ms and 0/5 at 80 ms, so the weakness is real.
+
+**Limits.** Computing one prediction for 80 ms took about 33 ms of the 40 ms per decision, on a fully loaded laptop; for 120 ms it takes too long. The delay
+was constant and known (16 ms wrong still gives 5/5). Not tested: varying delay, noise on position and heading, the FS car, Assetto Corsa, a real car.
+Drivers with memory or opponents are refused with an error.
+
+**Next steps.** Measure the real delay and how much it varies. Then a faster car model, and the FS car. D-053 stands: this removes one of its reasons, not all.
 
