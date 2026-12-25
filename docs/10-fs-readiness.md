@@ -106,6 +106,19 @@ car was never more than 1 m off the track.
 ETH's 2017 car handled 19 and 20 with numbered heartbeats from every program to a safety system, and brakes that
 close by themselves unless actively held open ([Valls et al. 2018](https://arxiv.org/abs/1804.03252)).
 
+### What has changed since (25 Dec 2026, all in simulation)
+
+The verdict stays **no**. But four of the problems above now have an answer that is built and measured:
+
+| Problem | What we built | Result | Still open |
+|---|---|---|---|
+| 1. Delay | Delay predictor: the driver sees the car as it will be when the command arrives (log WP89, WP90) | 12 of 12 FS tracks at 40, 80 and 160 ms; before 6, 0 and 0 | The delay must be measured; 13 ms wrong is harmless, more is not tested |
+| 3. Grip is told, not measured | Grip meter: finds the grip from how the car moves (WP90) | Error 0.002-0.010, found within 2-12 s, also with sensor noise and 5 % more mass | Needs a car model that fits the real car |
+| 5. No safety layer | Supervisor: takes over when a command would make it impossible to stop on the road (WP91, WP92) | Driver broken in seven ways, 80 ms delay, sensor noise, 10 % less grip: 0 of 280 cars left the track (257 of 271 without it) (WP96) | **Gate 2 is still not passed:** with 10 cm position noise and a wrong delay it was 4 of 280, the worst 9.7 m outside |
+| 14. Timing | The whole chain compiled to machine code (WP94) | 25 ms per decision on a busy laptop, 199 ms before | 20 ms are available at 50 decisions per second, and 1 % of decisions take more than 58 ms (WP96) |
+
+Untouched: no perception (2), a car made of estimates (7), motor braking (9), missions (15). They need the real car's data or real cones, not more training.
+
 ## 3. What can be used now, at no risk
 
 All of these run on a laptop and advise people; nothing touches the car.

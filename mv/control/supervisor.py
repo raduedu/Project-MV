@@ -66,7 +66,8 @@ OFFSETS = (-1.0, -0.5, 0.0, 0.5, 1.0)   # where to go: -1 = right edge, 0 = midd
 SHARES = (0.95, 0.7, 0.4)               # most of the grip that cornering may take
 FULL = 0.95                             # use of the planned grip by cornering and braking together
 HOLD_S = (0.02, 0.04)                   # the driver's command acts this long before the rescue starts
-ROLLOUT_S = (0.04,) * 20 + (0.08,) * 28   # then 3 s of rescue: fine steps first, coarse ones when slow
+ROLLOUT_S = (0.04,) * 20 + (0.08,) * 120  # then the rescue until the car stands, at most 10 s: fine steps first
+CRAWL = 2.0                             # below this speed (m/s) a rescue only brakes: too slow to steer anywhere
 W_LAT = 3.0                             # how fast the rescue moves to its offset (rad/s, critically damped)
 K_YAW = 16.0                            # how hard it damps the car's rotation (1/s): prevents spins
 PREVIEW_S = 0.2                         # steer for the bend this far ahead (steering and car react late)
@@ -118,6 +119,7 @@ class Supervisor:
         self.last = torch.full((env.n, 2), math.nan, device=dev)
         self.stuck_s = torch.zeros(env.n, 2, device=dev)
         self.stop = torch.zeros(env.n, dtype=torch.bool, device=dev)
+        self.steering = torch.zeros(env.n, device=dev)                                     # the last one sent
 
     @torch.no_grad()
     def filter(self, action: torch.Tensor, grip: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
@@ -128,18 +130,25 @@ class Supervisor:
         planned with less.  With late commands call this inside ``with predictor.ahead(env):`` (delay predictor)."""
         env, sim = self.env, self.env.sim
         if grip is not None:
-            self.grip = torch.minimum(self.most, SURE * grip)                        # never more than without a meter
+            planned = torch.minimum(self.most, SURE * grip)                          # never more than without a meter
+            self.grip = torch.where(planned.isfinite(), planned, self.grip)
+        clean, valid = torch.nan_to_num(action).clamp(-1, 1), action.isfinite().all(1)
+        measured = torch.stack([env.lat, env.head_err, sim.vx, sim.vy, sim.r, sim.steer, sim.thr, sim.brk, sim.ax, sim.ay]).isfinite().all(0)
+        backwards = sim.vx < -0.5                                                    # the car model only rolls forwards
         now, off_after, off_now, rescue = self.check(
-            torch.nan_to_num(action).clamp(-1, 1), env.tid, env.idx, env.along, env.lat, env.head_err, sim.vx, sim.vy, sim.r,
+            clean, env.tid, env.idx, env.along, env.lat, env.head_err, sim.vx, sim.vy, sim.r,
             sim.steer, sim.thr, sim.brk, sim.ax, sim.ay, env.steer_cmd)
         # A car that is already further out may drive on as long as that does not take it further still; else
         # the supervisor would brake every small excursion down to walking pace.
-        ok = (off_after.amin(1) <= now.clamp(min=self.edge_m)) & torch.isfinite(action).all(1)
-        self.stop |= self._driver_is_mad(action, ~ok)
+        ok = (off_after.amin(1) <= now.clamp(min=self.edge_m)) & valid & measured & ~backwards
+        self.stop |= self._driver_is_mad(action, ~ok) & measured                     # without a measurement nobody can drive well
         ok = ok & ~self.stop
         rescue = rescue[torch.arange(len(ok)), off_now.argmin(1)]
-        rescue[:, 1] = torch.where(self.stop & (sim.vx < 2.0), -1.0, rescue[:, 1])      # the end of a safe stop: hold the brake
-        return torch.where(ok[:, None], action, rescue), ~ok
+        rescue[:, 1] = torch.where(backwards | ~measured, -1.0, rescue[:, 1])
+        rescue[:, 0] = torch.where(measured, rescue[:, 0], self.steering)            # blind: wheel as it was, full brake
+        command = torch.where(ok[:, None], clean, rescue)
+        self.steering = command[:, 0]
+        return command, ~ok
 
     def _driver_is_mad(self, action, took_over):
         """Signs that a healthy network never shows.  One sign ends the run: the supervisor stops the car for good.
@@ -151,7 +160,10 @@ class Supervisor:
         moving, jump = self.env.sim.vx > 1.0, (action[:, 0] - self.last[:, 0]).abs() > JUMP
         same = (action == self.last) & moving[:, None]
         same[:, 0] &= action[:, 0].abs() < 1.0                    # at full lock a healthy command repeats as well
-        # a pedal flat on the floor is normal, but a healthy driver moves it when the supervisor brakes for it
+        same[:, 0] |= ~action.isfinite().all(1) & moving          # one invalid command can come from one bad measurement
+        # a pedal flat on the floor is normal, but a healthy driver moves it when the supervisor brakes for it;
+        # full braking is what the supervisor wants too, so it is never a sign
+        same[:, 1] &= action[:, 1] > -1.0
         time = torch.stack([torch.ones_like(took_over), took_over], 1) * self.env.cfg.control_dt
         self.stuck_s = torch.where(same, self.stuck_s + time, 0.0)
         self.last = action.clone()
@@ -179,13 +191,21 @@ class Supervisor:
                                                        held if i < self.n_hold else nobody, (d_steer, d_thr, d_brk), dt)
             if i == 0:
                 first = torch.stack([command[0] / self.steer_max, -command[1]], 1).view(n, 2, k, 2)[:, 1]
+            # one good rescue per car is enough; looking at every 8th step keeps the check itself cheap
+            if i % 8 == 7 and (self._cost(state, worst, slip, slip_now, s0, grip).view(n, 2, k)[:, 0].amin(1) <= now.clamp(min=self.edge_m)).all():
+                break
+        worst = self._cost(state, worst, slip, slip_now, s0, grip).view(n, 2, k)
+        return now, worst[:, 0], worst[:, 1], first
+
+    def _cost(self, state, worst, slip, slip_now, s0, grip):
+        """How bad each rescue is (m over the edge), with penalties that make it count as failed."""
         too_far = (state[0] - s0 + state[3] ** 2 / (grip * 9.81) - self.view_m).clamp(min=0.0)   # not stopped in view
         sideways = 5.0 * (state[2].abs() > 1.2).float()                    # ended across the road: a spin, never a rescue
         # Do not believe in catching a big slide: 0.1 x the peak slip beyond the limit counts like 0.5 m off the road.
         # A car that slides more already must at least not slide further (else nothing would ever be allowed).
         slide = 5.0 * (slip - slip_now.clamp(min=self.slip_k)).clamp(min=0.0)
-        worst = (worst + too_far + sideways + slide).view(n, 2, k)
-        return now, worst[:, 0], worst[:, 1], first
+        moving = 5.0 * (state[3] > 0.3).float()                            # where a car that still rolls ends is unknown
+        return worst + too_far + sideways + slide + moving
 
     def advance(self, state, worst, slip, grip, place, offset, share, held, driver, dt):
         """One time step of every rescue; the rows in ``held`` still get the driver's command.
@@ -261,7 +281,8 @@ class Supervisor:
         total = torch.sqrt(along * along + side * side).clamp(1e-3, 0.98)
         slip = self._slip(0, total) / total                                # one slip gives both forces
         angle = (vy + self.a * r) / v + slip * side * self.peak[0]
-        return angle.clamp(-self.steer_max, self.steer_max), self._force(0, slip * along) * along_f / self.brake_n[0]
+        brake = torch.where(vx < CRAWL, 1.0, self._force(0, slip * along) * along_f / self.brake_n[0])
+        return angle.clamp(-self.steer_max, self.steer_max), brake
 
     def _step(self, state, limits, to_steer, to_thr, to_brk, bend, dt):
         """Advance the single-track model by ``dt``; position is measured along and across the road."""

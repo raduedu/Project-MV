@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import torch
 
-from mv.control.grip import GripMeter
+from mv.control.grip import GripMeter, check_driver
 from mv.envs.racing_env import EnvConfig, RacingEnv
 from mv.track.track import Track, TrackBatch
 from mv.vehicle.params import VehicleParams
@@ -105,6 +105,8 @@ def _run(net, vp, tracks, device, laps, cfg, record, blind, grip, min_avg_speed,
     if view:
         env.set_view(view)
     meter = GripMeter(env) if bold else None
+    if meter:
+        check_driver(net, env)
     n = env.n
     active = torch.ones(n, dtype=torch.bool, device=env.device)
     lap_times: list[list[float]] = [[] for _ in range(n)]

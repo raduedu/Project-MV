@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 
+import pytest
 import torch
 
 from mv.control.grip import GripMeter
@@ -15,6 +16,7 @@ from mv.control.predictor import DelayPredictor
 from mv.control.scripted import ScriptedDriver
 from mv.envs.racing_env import EnvConfig, RacingEnv
 from mv.rl.evaluate import eval_config, evaluate
+from mv.rl.ppo import ActorCritic, PPOConfig
 from mv.sim.vehicle_sim import VehicleSim
 from mv.track.generator import random_tracks
 from mv.track.track import TrackBatch
@@ -109,3 +111,40 @@ def test_the_evaluation_tells_the_driver_the_measured_grip():
     evaluate(Listener(env), env.vp, env.tracks.tracks, "cpu", laps=1, cfg=EnvConfig(), grip=0.93, bold=1.04)
     told = heard[375] / float(env.car_desc[2])           # after 15 s, as a share of the car file's grip
     assert (told - 1.04 * 0.93).abs().max() < 0.01
+
+
+def test_noise_on_a_long_straight_does_not_change_the_measured_grip():
+    env = make_env(0)
+    env.sim.grip[:] = 0.85
+    meter = GripMeter(env)
+    drive(env, DelayPredictor(env, 0.0, meter), 14.0)
+    known, noise, nothing = meter.grip.clone(), torch.Generator().manual_seed(1), torch.zeros(3)
+    assert (known - 0.85).abs().max() < 0.01
+    env.sim.vy, env.sim.r, env.sim.ay, env.sim.steer = nothing, nothing, nothing, nothing
+    for _ in range(500):                                 # 20 s straight ahead with sensor noise
+        true = env.sim.vx, env.sim.vy, env.sim.r
+        env.sim.vx, env.sim.vy, env.sim.r = (v + s * torch.randn(3, generator=noise) for v, s in zip(true, (0.05, 0.2, 0.0035)))
+        meter.look(env.sim)
+        env.sim.vx, env.sim.vy, env.sim.r = true
+        for _ in range(5):
+            env.sim.step(nothing, nothing + 0.3, nothing)
+        meter.acted(nothing, nothing + 0.3, nothing, 0.04)
+    assert (meter.grip - known).abs().max() < 0.01
+
+
+def test_no_time_is_lost_when_a_decision_is_not_a_whole_number_of_physics_steps():
+    env = make_env(0)
+    predictor, arrived = DelayPredictor(env, 0.08), []
+    predictor.meter = type("Meter", (), {"acted": staticmethod(lambda *command: arrived.append(1))})
+    for _ in range(100):
+        predictor.sent(torch.zeros(3), torch.zeros(3), torch.zeros(3), 0.043)
+    assert abs(len(arrived) * 0.008 - 4.3) < 0.01
+
+
+def test_boldness_is_refused_for_a_driver_that_never_learnt_what_the_grip_means():
+    env = make_env(0)
+    net = ActorCritic(env.num_obs, 2, PPOConfig())
+    net.obs_norm.var[:] = 1.0
+    net.obs_norm.var[env.obs_layout["car_desc"].start + 2] = 0.0     # trained on one car: this input never changed
+    with pytest.raises(ValueError, match="one car"):
+        evaluate(net, env.vp, env.tracks.tracks, "cpu", laps=1, cfg=EnvConfig(), bold=1.04)

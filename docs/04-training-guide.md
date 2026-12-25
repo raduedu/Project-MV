@@ -35,8 +35,6 @@ driver never trains on them.
 | `--edge-points N` | Extra inputs: N points along each track edge over the next 6 s | 30, being tested (log WP85). Changes the observation size; old drivers stay valid |
 | `--steer-noise-v0 V` | Above V m/s the steering noise shrinks with 1/speed² | 28, being tested (log WP88) |
 | `--tell-grip` | Tells the driver the real grip of each episode instead of only the car's | Being tested (log WP88) |
-
-Judge a driver the way it should be driven: `scripts/evaluate.py --bold 1.04` measures the grip while driving and tells the driver 1.04 times it (D-056).
 | `--grip-range LOW HIGH` | Hidden tyre-grip variation per episode | Default 0.88 1.05 |
 | `--reset-noise X` / `--min-noise X` | Exploration noise at the start / its floor | For fine-tuning a converged driver: e.g. 0.1 / 0.06 |
 | `--final-noise X` | Lowers the exploration noise on a fixed schedule from `--reset-noise` to X over the run | Tried for lap time and rejected: 0.12 -> 0.03 crashed less in training but gave no faster laps (log WP78) |
@@ -55,6 +53,8 @@ Judge a driver the way it should be driven: `scripts/evaluate.py --bold 1.04` me
 | `--eval-every` | Updates between validation runs | 100 ≈ every 5–8 minutes |
 | `--warm-start` | First imitate the rule-based driver | See engineering log WP7 for the measured effect |
 | `--resume` | Continue the run with this `--name` | Loads `runs/<name>/latest.pt` |
+
+Judge a driver the way it should be driven: `scripts/evaluate.py --bold 1.04` measures the grip while driving and tells the driver 1.04 times it (D-056).
 
 Stop with Ctrl+C at any time; continue later with the same command plus
 `--resume` (at most the last 25 updates are lost).

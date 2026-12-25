@@ -3629,3 +3629,44 @@ road), but worse for the 911 (52 % instead of 29 %). So it stays; the right answ
 
 **Limits.** Not tried in the game. If the game is closed from the pause menu, the race bot program waits for up to 2 h, as before. The heading can still be 0.5 s old if only the Lua app dies.
 
+## WP96 — An independent review of the safety code: nine findings, all fixed, and one of the fixes had to be fixed ✅ (in simulation)
+
+**Objective.** The code of WP89-WP94 was written in one night by the same author who tested it. A second pair of eyes (an agent that had not seen the work, read-only) looked for what I had missed.
+
+**Findings and fixes.** Each has a test that fails on the old code (15 cases).
+
+| # | What was wrong | Fix |
+|---|---|---|
+| 1 | One invalid number (NaN) from a sensor gave an invalid command, crashed the predictor or stayed in the grip meter for ever | Full brake with the wheel as it was; predictor and meter skip the bad sample; one glitch is forgiven |
+| 2 | The rescue was simulated for 3 s only. A 911 was still at 34 m/s then, and it counted as saved | It counts only if the car **stands** (up to 10 s); the check ends early once one good rescue stands |
+| 3 | A healthy driver braking fully for 0.2 s could be taken for a broken one | Full braking is never a sign of a broken driver |
+| 4 | On a long straight, sensor noise slowly pulled the measured grip up: 0.85 became 1.10 within 25 s, just before the braking zone | See below |
+| 5 | `--bold` ruined drivers trained on one car (34.6 -> 47.5 s): they never learnt what the grip number means | Refused, with an explanation |
+| 6-8 | A car rolling backwards counted as standing; a driver that sends only invalid commands was never stopped; commands above 1 were passed on | Brake; stop after 0.09 s; limit |
+| 9 | A decision that is not a whole number of physics steps lost time in the predictor (43 ms counted as 40) | The rest is carried over |
+
+**Problems & resolutions.**
+* *The suggested fix for no. 4 made things worse.* "Learn only in corners" cured the straight, but at grip 0.765 three cars then left the track after a fault and seven even before it (0 and 0 with the old
+  rule). It ignored the launch and hard braking, which show the grip *before* the first corner. Measured: when cruising, the 12 simulated copies differ by 2.6 units, in corners by 10.7; an FS car at full throttle on a straight, launch included: 13. So the
+  meter now learns whenever the copies **disagree** by more than 6. Forgetting only when something new is learnt is the known cure for this problem, called estimator windup ([Kulhavy 1987](https://www.sciencedirect.com/science/article/abs/pii/0005109887900549); title and later citations read, not the full paper).
+  911 at grip 0.85 with noise: worst 1 % of errors 0.099 (always learn), 0.118 (corners only), **0.044** (now).
+* *Some simulated rescues never stood still:* below 2 m/s they spent all grip on steering back to their line, which so slow a car cannot do. Below 2 m/s a rescue now only brakes.
+* *My own first fix for invalid commands* would have parked the car for good after one bad measurement, because the driver's command is held for two checks. Found by reading the change again.
+
+**Verification.** The test of WP92 again (80 ms delay, sensor noise, 280 cars, seven faults), cars that left the track after the fault:
+
+| | Before the review | Now |
+|---|---|---|
+| FS car, grip 0.9 | 1 | **0** |
+| FS car, grip 0.765 | 0 | **0** |
+| Healthy laps at 0.9 | +1.29 %, no false alarm | +1.23 %, no false alarm; 0 cars off the track (8 without supervisor) |
+| 911, grip 1.0, new random circuits (112 cars) | not tested | **3**: two drivers reacting 0.3 s late, one steering the wrong way, up to 11.9 m outside |
+
+Before the review I had also tested wrong assumptions (FS car, grip 0.9): delay believed 13 ms too long 0 of 280, 13 ms too short 2, position noise of 5 cm 2, position noise of 10 cm and 13 ms too short 4 (worst 9.7 m).
+Healthy cars stayed on the track in the last two cases.
+
+**Limits.** (1) The 911 is not safe yet: at 60 m/s a fault of 0.1 s is 6 m. (2) Checking until standstill costs time when no rescue is good. Compiled, on a busy laptop: median 25 ms (21 before), but 1 % of decisions
+take longer than 58 ms. (3) A 911 above about 75 m/s on a road with 70 % grip cannot show a stop within 10 s, so the supervisor brakes it.
+
+**Next steps.** Drop hopeless rescues early (saves most of the 58 ms); the 911 cases; the same review for the training code.
+

@@ -13,7 +13,8 @@ ends closest to the real car has the right grip.  Older comparisons slowly lose 
 so the answer follows a change within a few seconds, but a single bad measurement hardly moves it.
 Trusting the best of a bank of models is the idea of LLA-MPC (Al-Sunni et al. 2025, arXiv 2505.19512).
 
-What limits it: only a car near its limit shows its grip.  On a straight the last answer is kept.  And any
+What limits it: only a car near its limit shows its grip.  Cruising down a straight all copies move the same;
+then nothing is learnt and the last answer is kept, or noise alone would slowly pull it away.  And any
 other error of the simulated car (mass, downforce) is partly mistaken for grip: 5 % more mass gave 0.01.
 """
 
@@ -21,10 +22,10 @@ from __future__ import annotations
 
 import torch
 
-from mv.control.predictor import _CAR_STATE
+from mv.control.predictor import _CAR_STATE, measured_well
 from mv.sim.vehicle_sim import VehicleSim
 
-__all__ = ["GripMeter"]
+__all__ = ["GripMeter", "check_driver"]
 
 # shortcut: grip of the car file x 0.60 to 1.15 (tested: 0.70 to 1.08); add lower values before driving on ice
 BANK = (0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15)
@@ -32,6 +33,13 @@ STEP = 0.05                                          # distance between two neig
 WINDOW_S = 0.2                                       # the copies drive this long before they are compared
 HALF_LIFE_S = 2.0                                    # after this time a comparison counts half
 SCALE = {"vx": 0.1, "vy": 0.1, "r": 0.02}            # m/s, m/s, rad/s: differences that count the same
+TELLS = 6.0                                          # in these units: copies closer together say nothing about grip (log WP96)
+
+
+def check_driver(net, env) -> None:
+    """Refuse a driver that never learnt what its grip input means: any other value than in training ruins it."""
+    if hasattr(net, "obs_norm") and float(net.obs_norm.var[env.obs_layout["car_desc"].start + 2]) < 1e-6:
+        raise ValueError("this driver was trained on one car with one grip number; drive it without --bold")
 
 
 class GripMeter:
@@ -53,7 +61,7 @@ class GripMeter:
     def acted(self, steer: torch.Tensor, throttle: torch.Tensor, brake: torch.Tensor, held_s: float) -> None:
         """A command that acted on the car for ``held_s`` seconds (as the car got it, see ``DelayPredictor.sent``)."""
         if self.driven is not None:
-            command = [x.repeat_interleave(self.k) for x in (steer, throttle, brake)]
+            command = [torch.nan_to_num(x).repeat_interleave(self.k) for x in (steer, throttle, brake)]
             self.held_s += held_s                    # a game's ticks are not whole physics steps: the rest counts next time
             while self.driven + 0.5 < self.held_s / self.copies.dt:
                 self.copies.step(*command)
@@ -62,17 +70,22 @@ class GripMeter:
     def look(self, measured: VehicleSim) -> torch.Tensor:
         """Compare with the measured car (once per window) and return the grip."""
         if self.driven is None or self.driven >= self.steps:
+            good = measured_well(measured)
             if self.driven is not None:
-                self._compare(measured)
-            for name in _CAR_STATE:
-                setattr(self.copies, name, getattr(measured, name).repeat_interleave(self.k, 0))
-            self.driven, self.held_s = 0, 0.0
+                self._compare(measured, self.good & good)
+            for name in _CAR_STATE:                  # NaN would crash the copies; "good" remembers it
+                value = torch.nan_to_num(getattr(measured, name), posinf=0.0, neginf=0.0)
+                setattr(self.copies, name, value.repeat_interleave(self.k, 0))
+            self.good, self.driven, self.held_s = good, 0, 0.0
         return self.grip
 
-    def _compare(self, measured: VehicleSim) -> None:
-        miss = sum(((getattr(self.copies, name).view(self.n, self.k) - getattr(measured, name)[:, None]) / unit).pow(2)
-                   for name, unit in SCALE.items())
-        self.error = self.error * 0.5 ** (WINDOW_S / HALF_LIFE_S) + miss.clamp(max=100.0)     # a jolt must not count for ever
+    def _compare(self, measured: VehicleSim, use: torch.Tensor) -> None:
+        copies = torch.stack([getattr(self.copies, name).view(self.n, self.k) / unit for name, unit in SCALE.items()])
+        real = torch.stack([getattr(measured, name) / unit for name, unit in SCALE.items()])
+        miss = (copies - real[:, :, None]).pow(2).sum(0)
+        use = use & ((copies.amax(2) - copies.amin(2)).amax(0) > TELLS)
+        error = self.error * 0.5 ** (WINDOW_S / HALF_LIFE_S) + miss.clamp(max=100.0)          # a jolt must not count for ever
+        self.error = torch.where(use[:, None], error, self.error)
         # the lowest point of a parabola through the best copy and its two neighbours lies between the bank's values
         best, car = self.error.argmin(1).clamp(1, self.k - 2), torch.arange(self.n, device=self.error.device)
         below, at, above = (self.error[car, best + j] for j in (-1, 0, 1))

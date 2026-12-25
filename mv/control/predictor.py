@@ -41,6 +41,11 @@ _CAR_STATE = ("x", "y", "yaw", "vx", "vy", "r", "ax", "ay", "steer", "thr", "brk
 _PLACE_ON_TRACK = ("idx", "along", "lat", "head_err", "w_left", "w_right")
 
 
+def measured_well(car: VehicleSim) -> torch.Tensor:
+    """Per car: is every number of its measured motion a number?  A failed sensor calculation gives NaN."""
+    return torch.stack([getattr(car, name) for name in _CAR_STATE[:11]]).isfinite().all(0)
+
+
 class DelayPredictor:
     """Use at every decision: ``obs = p.observe(env)``, let the driver act, then ``p.sent(...)``.
 
@@ -61,26 +66,32 @@ class DelayPredictor:
         nothing = torch.zeros(env.n, device=env.device)
         self.on_the_way = deque([(nothing, nothing, nothing)] * steps)     # oldest first
         self.meter = meter
+        self.rest = 0.0                                                    # part of a physics step not yet counted
 
     def sent(self, steer: torch.Tensor, throttle: torch.Tensor, brake: torch.Tensor, held_s: float) -> None:
         """Remember a command that was just sent and stays the same for ``held_s`` seconds.
 
         One value per car, exactly as the car gets them: steering -1..1, pedals 0..1, after any filter."""
-        for _ in range(round(held_s / self.car.dt)):
-            self.on_the_way.append((steer, throttle, brake))
+        command = steer.clone(), throttle.clone(), brake.clone()           # the caller may change its own later
+        self.rest += held_s / self.car.dt
+        while self.rest >= 0.5:
+            self.rest -= 1.0
+            self.on_the_way.append(command)
             arrives = self.on_the_way.popleft()                    # the oldest one reaches the wheels in the meantime
             if self.meter:
                 self.meter.acted(*arrives, self.car.dt)
 
     def state_ahead(self, measured: VehicleSim) -> VehicleSim:
-        """The believed car at the moment the next command will arrive."""
-        for name in _CAR_STATE:
-            setattr(self.car, name, getattr(measured, name))      # safe to share: a physics step makes new tensors
+        """The believed car at the moment the next command will arrive; its speed is NaN after an invalid measurement."""
+        good = measured_well(measured)
+        for name in _CAR_STATE:                                   # NaN would crash the physics
+            setattr(self.car, name, torch.nan_to_num(getattr(measured, name), posinf=0.0, neginf=0.0))
         # shortcut: PyTorch physics, 2-3 ms per step for one car on a fully loaded laptop CPU (32 ms for a delay of
         # 80 ms). That time is itself delay: measure it. Compiled it is 13 times faster (log WP94):
         # ``predictor.car.step = torch.compile(predictor.car.step, dynamic=False)``
         for command in self.on_the_way:
             self.car.step(*command)
+        self.car.vx = torch.where(good, self.car.vx, float("nan"))    # nobody may take a guess for a measurement
         return self.car
 
     def observe(self, env: RacingEnv) -> torch.Tensor:

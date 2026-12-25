@@ -34,6 +34,7 @@ from mv.ac.bridge import ACRawEnv  # noqa: E402
 from mv.ac.driver import ObservationAdapter, drive  # noqa: E402
 from mv.ac.paths import find_ac_root  # noqa: E402
 from mv.ac.track_import import import_ac_track  # noqa: E402
+from mv.control.grip import check_driver  # noqa: E402
 from mv.control.scripted import ScriptedDriver  # noqa: E402
 from mv.envs.racing_env import EnvConfig  # noqa: E402
 from mv.rl.ppo import load_policy  # noqa: E402
@@ -85,6 +86,8 @@ def main() -> None:
         if driver.obs_norm.mean.shape[0] != adapter.num_obs:
             raise SystemExit(f"this driver expects {driver.obs_norm.mean.shape[0]} observation values but the "
                              f"current sensor configuration produces {adapter.num_obs}")
+        if args.bold:
+            check_driver(driver, adapter.env)
     print(f"car {vp.name} | track {track.name} ({track.length:.0f} m) | driver "
           f"{'scripted' if args.scripted else args.policy} | {'DRY RUN' if args.dry_run else 'LIVE CONTROL'}")
     backend = "null" if args.dry_run else args.backend

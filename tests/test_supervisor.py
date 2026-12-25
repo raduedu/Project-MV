@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from mv.control.grip import GripMeter
 from mv.control.predictor import DelayPredictor
 from mv.control.scripted import ScriptedDriver
 from mv.control.supervisor import Supervisor
@@ -117,3 +118,70 @@ def test_with_late_commands_the_supervisor_judges_the_car_that_the_command_will_
         supervisor.filter(torch.zeros(1, 2))
     assert float((where[0] - here).norm()) == pytest.approx(3.2, abs=0.2)      # judged 0.16 s ahead
     assert torch.equal(place(), here)                                          # then put back
+
+
+@pytest.mark.parametrize("name", ["vx", "vy", "r", "ax", "x", "yaw"])
+def test_an_invalid_measurement_brakes_instead_of_breaking_the_chain(name):
+    env, supervisor = one_car(15.0)
+    predictor = DelayPredictor(env, 0.08, GripMeter(env))
+
+    def decide():
+        predictor.observe(env)                                             # must not crash either
+        with predictor.ahead(env):
+            command, over = supervisor.filter(torch.zeros(1, 2), predictor.meter.grip)
+        predictor.sent(command[:, 0], command[:, 1].clamp(min=0), (-command[:, 1]).clamp(min=0), 0.02)
+        return command, bool(over)
+
+    decide()
+    good = getattr(env.sim, name).clone()
+    setattr(env.sim, name, good * float("nan"))
+    command, over = decide()
+    assert over and torch.isfinite(command).all() and float(command[0, 1]) == -1.0
+    setattr(env.sim, name, good)
+    command, over = decide()                                               # one bad value is forgiven
+    assert not over and torch.isfinite(command).all() and torch.isfinite(predictor.meter.grip).all()
+
+
+def test_an_invalid_grip_changes_nothing():
+    supervisor = one_car(10.0)[1]
+    command, _ = supervisor.filter(torch.zeros(1, 2), grip=torch.tensor([float("nan")]))
+    assert torch.isfinite(command).all() and torch.isfinite(supervisor.grip).all()
+
+
+def test_a_driver_that_only_gives_invalid_commands_is_stopped_for_good():
+    supervisor = one_car(10.0)[1]
+    stopped = [bool(supervisor.filter(torch.full((1, 2), float("nan"))) and supervisor.stop) for _ in range(6)]
+    assert not stopped[1] and stopped[-1]                                  # 0.04 s can be one bad measurement, 0.12 s not
+
+
+def test_a_command_is_limited_to_what_was_checked():
+    command, over = one_car(3.0)[1].filter(torch.tensor([[0.0, 3.0]]))
+    assert not over and float(command[0, 1]) == 1.0
+
+
+@pytest.mark.parametrize("grip, stands", [(0.6, True), (0.1, False)])
+def test_a_rescue_counts_only_when_the_car_stands_at_its_end(grip, stands):
+    # 25 m/s: a wet road needs more than 3 s of braking, ice more than the 10 s simulated: where the car ends is then unknown
+    env, supervisor = one_car(25.0)
+    supervisor.road.kappa = torch.zeros_like(supervisor.road.kappa)        # a straight, so only the stopping matters
+    supervisor.grip = torch.tensor([grip])
+    speeds, step = [], supervisor.advance
+    supervisor.advance = lambda state, *rest: (lambda out: (speeds.append(float(out[0][3].min())), out)[1])(step(state, *rest))
+    _, over = supervisor.filter(torch.zeros(1, 2))
+    assert (speeds[-1] < 0.5) == stands and bool(over) != stands
+
+
+def test_full_braking_is_not_a_broken_driver():
+    env, supervisor = one_car(20.0)
+    env.sim.vy[:] = 6.0                                                    # a big slide: the supervisor is in control
+    for k in range(12):
+        _, over = supervisor.filter(torch.tensor([[0.001 * k, -1.0]]))
+        assert over
+    assert not supervisor.stop
+
+
+def test_a_car_that_rolls_backwards_is_braked():
+    env, supervisor = one_car(5.0)
+    env.sim.vx[:] = -5.0
+    command, over = supervisor.filter(torch.tensor([[0.0, 0.2]]))
+    assert over and float(command[0, 1]) == -1.0
