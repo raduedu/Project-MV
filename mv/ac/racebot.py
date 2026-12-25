@@ -21,6 +21,7 @@ from dataclasses import replace
 import numpy as np
 import torch
 
+from mv.ac.bridge.session import PACKET_TIMEOUT_S, STOP_LIMIT_S
 from mv.ac.driver import ActuatorModel
 from mv.ac.racebot_link import RaceBotLink, RaceBotState, TAKEOVER_NO_INPUT, TAKEOVER_THROTTLE_LIMIT
 from mv.envs.racing_env import EnvConfig, RacingEnv
@@ -143,7 +144,9 @@ def race(link: RaceBotLink, driver, adapter: RaceBotAdapter, vp: VehicleParams, 
          max_time_s: float = 7200.0, printer=print, control_check_s: float = 3.0) -> str:
     """Drive the bot car until the session ends, the owner stops it (Ctrl+C) or something is wrong.
 
-    Waits on the grid (brake held) until the session starts.  After ``control_check_s`` seconds of
+    Waits on the grid and in a pause (brake held) until the session runs.  Without new data (frozen or closed
+    game) the bot does not drive either: after ``PACKET_TIMEOUT_S`` it holds the brake, drives on if the data
+    comes back and gives the car back after ``STOP_LIMIT_S``.  After ``control_check_s`` seconds of
     driving, the game must confirm that the car's pedals equal ours (``control_ok``); if the AI could not
     be silenced the fallback takeover is tried once, then the bot stops and gives the car back.
     Returns why it stopped.
@@ -152,7 +155,8 @@ def race(link: RaceBotLink, driver, adapter: RaceBotAdapter, vp: VehicleParams, 
     act = ActuatorModel(vp, dt, adapter.cfg.steer_filter_s)
     prev = (0.0, 0.0)
     t0 = time.perf_counter()
-    next_tick = t0
+    next_tick = fresh_at = t0
+    seen = None                                        # game time of the last state used
     driving_since = None
     tried_fallback = False
     next_log = 0.0
@@ -161,16 +165,22 @@ def race(link: RaceBotLink, driver, adapter: RaceBotAdapter, vp: VehicleParams, 
         while time.perf_counter() - t0 < max_time_s:
             next_tick += dt
             time.sleep(max(0.0, next_tick - time.perf_counter()))
-            st = link.read()
-            if st is None:
-                reason = "the MV Race Bot app stopped publishing (game closed or app not installed)"
+            st, now = link.read(), time.perf_counter()
+            waiting = st is not None and (st.in_menu or st.is_paused or not st.session_started)
+            new = st is not None and st.game_time_s != seen
+            if waiting or new:
+                seen, fresh_at = st.game_time_s, now
+            if now - fresh_at > STOP_LIMIT_S:
+                reason = f"no new data from the MV Race Bot app for {STOP_LIMIT_S:.0f} s (game frozen or closed)"
                 break
-            if st.in_menu or st.is_paused or not st.session_started:
+            if waiting or now - fresh_at > PACKET_TIMEOUT_S:
                 if not dry_run:
-                    link.drive(0.0, 0.0, 1.0)          # hold the car (grid / pause); keeps the app from timing out
+                    link.drive(0.0, 0.0, 1.0)          # grid, pause, no data: hold; keeps the app from timing out
                 act.sync(0.0, 0.0, 1.0)
                 driving_since = None
                 continue
+            if not new:
+                continue                               # no new frame drawn yet: the game keeps our last command
             obs = adapter.update(st, act, prev)
             action = driver.act(obs, deterministic=True)[0][0].clamp(-1, 1).tolist()
             steer, thr, brk = act(action)

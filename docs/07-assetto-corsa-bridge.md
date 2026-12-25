@@ -280,12 +280,15 @@ overruns, watchdog trips.
 Fail-safe (wheel straight, throttle 0, **full brake**):
 * no new physics packet within 250 ms, or game status not LIVE → fail-safe +
   `ACTimeoutError`;
+* the car moves but its position is more than 250 ms old (the game stopped
+  drawing) → the same;
 * any exception inside `step` → fail-safe + re-raise;
 * watchdog thread: no `step` for 300 ms → fail-safe (policy hang / debugger);
 * Lua app: command sequence stale for `stale_timeout_s` (0.5 s) → brake;
   stale > 10 s → release to the user, so a killed Python never leaves the car
   unusable;
-* `close()`: brake, then release control to the user.
+* `close()`: brake until the car stands still, at most 10 s, then release
+  control to the user (a second Ctrl+C releases at once).
 
 Usage:
 

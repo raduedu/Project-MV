@@ -3600,3 +3600,32 @@ stand in the code. 21 ms is still just above 20 ms. For a car's computer PyTorch
 
 **Next steps.** Measure on a quiet laptop; compile several time steps at once.
 
+## WP95 — The game drivers stop on frozen data, and "stop" really brakes ✅ (stand-in tests; not tried in the game)
+
+**Objective.** The two open findings of WP76: the race bot kept driving on old data when the game froze, and closing the connection released the brake at once.
+
+**Approach.** *What others do:* the ETH team watches numbered heartbeats from every program and brakes to standstill ([Valls et al. 2018](https://arxiv.org/abs/1804.03252)); openpilot
+treats data as dead after 10 expected periods ([messaging](https://github.com/commaai/openpilot)); Autoware uses 0.5 s ([MRM handler](https://autowarefoundation.github.io/autoware.universe/main/system/mrm_handler)).
+Ours: 0.25 s without new data -> brake; the brake is held until the car stands still, for at most 10 s. Both limits stand in one place (`mv/ac/bridge/session.py`). An agent wrote it; I read the
+change and ran the tests on the old and the new code.
+
+**Root causes.** The race bot only checked that a game state *exists*. Shared memory stays readable when the game is frozen or closed, so old data looked valid. `close()` sent the brake and the
+release within 0.04 ms, faster than the game reads.
+
+**Verification.**
+
+| | Before | After |
+|---|---|---|
+| Driving commands in the 60 s after a freeze | 1502 | **0** (brake after 0.28 s, control given back after 10 s) |
+| Brake seen by a receiver at 60 Hz when closing | 0 of 30 | **30 of 30** |
+| Car standing still when control is given back | 0 of 30 | **30 of 30** |
+
+Our simulated 911 needs 6.1 s to stop from 310 km/h, 9.7 s with 40 % less grip, so 10 s is enough. Five new test cases fail on the old code and pass on the new; 76 tests pass.
+
+**Dead end.** WP76 also says that "wheel straight, full brake" leaves the road in a corner. Keeping the last steering angle instead is better for the FS car (9 % instead of 36 % of 128 stops leave the
+road), but worse for the 911 (52 % instead of 29 %). So it stays; the right answer is to brake *along the road*, which is what the supervisor does (WP91).
+
+**What the owner will notice.** `ac_drive.py` now brakes to a stop (up to 10 s) before giving the car back. A stutter of more than 0.25 s makes the race bot brake briefly and drive on.
+
+**Limits.** Not tried in the game. If the game is closed from the pause menu, the race bot program waits for up to 2 h, as before. The heading can still be 0.5 s old if only the Lua app dies.
+

@@ -21,12 +21,17 @@ Fail-safe
 * Timeout (no new physics packet: game paused, alt-tabbed with pause-on-
   unfocus, crashed, session ended) or any exception inside ``step`` ->
   ``backend.failsafe()`` (wheel straight, zero throttle, full brake) and
-  :class:`ACTimeoutError` / the original exception is raised.
+  :class:`ACTimeoutError` / the original exception is raised.  The same if the
+  car moves but its position stands still: position comes from the game's
+  drawing thread, which can hang while physics packets keep coming.
 * A watchdog thread applies the same fail-safe if ``step`` has not been
   called for ``watchdog_s`` (the policy process hung or a debugger stopped
   it) — virtual joysticks would otherwise hold the last throttle forever.
 * The CSP Lua app has its own independent fail-safe (cmd sequence stale for
   ``stale_timeout_s`` -> brake), which also covers Python being killed.
+* ``close()`` holds the brake until the car stands still, at most
+  ``STOP_LIMIT_S`` (frozen or closed game), and only then releases the
+  controls: a brake that is released at once is never seen by the game.
 """
 
 from __future__ import annotations
@@ -38,12 +43,19 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .backends import ControlBackend, CSPLuaBackend
+from .backends import ControlBackend, CSPLuaBackend, NullBackend
 from .reader import ACReader
 from .shm_layout import AC_LIVE, AC_STATUS_NAMES
 from .telemetry import Telemetry
 
 __all__ = ["ACSession", "ACTimeoutError", "LoopStats"]
+
+#: No new data for this long = the game is paused, frozen or closed: brake.  A healthy game delivers every
+#: 3 ms (physics) to 20 ms (drawing), so this is no hiccup; at 80 m/s the car covers 20 m in this time.
+PACKET_TIMEOUT_S = 0.25
+#: The brake is held at most this long.  A 911 needs 6 s from 310 km/h, 9.7 s with 40 % less grip (our
+#: simulator); the Lua apps also give the car back after 10 s without Python.
+STOP_LIMIT_S = 10.0
 
 
 class ACTimeoutError(RuntimeError):
@@ -123,7 +135,7 @@ class ACSession:
     """Real-time control loop with latency/jitter stats and fail-safe."""
 
     def __init__(self, reader: ACReader, backend: ControlBackend, rate_hz: float = 50.0,
-                 packet_timeout_s: float = 0.25, watchdog_s: float = 0.3,
+                 packet_timeout_s: float = PACKET_TIMEOUT_S, watchdog_s: float = 0.3,
                  require_live: bool = True, poll_s: float = 0.0005):
         if not 1.0 <= rate_hz <= 200.0:
             raise ValueError("rate_hz must be within [1, 200]")
@@ -137,6 +149,8 @@ class ACSession:
         self._lock = threading.RLock()
         self._next_deadline: float | None = None
         self._last_return: float | None = None
+        self._position: np.ndarray | None = None
+        self._moved_at = 0.0
         self._last_activity = time.perf_counter()
         self._watchdog_s = watchdog_s
         self._closed = False
@@ -251,6 +265,12 @@ class ACSession:
             if self.require_live and tel.status != AC_LIVE:
                 raise ACTimeoutError(f"AC status is {AC_STATUS_NAMES.get(tel.status, tel.status)}"
                                      ", not LIVE; fail-safe applied")
+            now = time.perf_counter()
+            if tel.speed < 1.0 or self._position is None or not np.array_equal(tel.position, self._position):
+                self._position, self._moved_at = tel.position, now
+            elif now - self._moved_at > self.packet_timeout_s:
+                raise ACTimeoutError(f"the car moves but its position is {(now - self._moved_at) * 1e3:.0f} ms old "
+                                     "(the game stopped drawing); fail-safe applied")
         except ACTimeoutError:
             self.stats.timeouts += 1
             self.failsafe()
@@ -280,16 +300,21 @@ class ACSession:
 
     # ----------------------------------------------------------------- close
     def close(self, release: bool = True) -> None:
-        """Brake, then (by default) hand control back to the user."""
+        """Brake to a standstill (see ``STOP_LIMIT_S``), then (by default) hand control back to the user."""
         if self._closed:
             return
         self.failsafe()
         self._closed = True
         try:
+            if release and not isinstance(self.backend, NullBackend):       # a dry run has no car to stop
+                t_end = time.perf_counter() + STOP_LIMIT_S
+                while time.perf_counter() < t_end and self.reader.physics.snapshot().speedKmh / 3.6 > 0.3:
+                    self.failsafe()              # repeated: the Lua app takes silence for a dead Python
+                    time.sleep(self.period)
+        finally:                                 # also after a second Ctrl+C
             if release:
                 with self._lock:
                     self.backend.release()
-        finally:
             if self._wd_thread is not None:
                 self._wd_thread.join(timeout=0.5)
 

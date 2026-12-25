@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -435,36 +436,79 @@ class RecordingBackend(ControlBackend):
             return self.calls[-1]
 
 
-def test_step_runs_at_fixed_rate_and_reports_stats(game):
+@contextmanager
+def running(game, be, drawing=True):
+    """AC driving on at ~333 Hz: the car brakes at 30 m/s2 while it receives brake; ``drawing`` moves its position."""
     stop = threading.Event()
 
-    def physics_thread():  # emulate AC writing packets at ~333 Hz
+    def physics_thread():
         while not stop.is_set():
+            brake = be.last[2] if be.calls else 0.0
+            game.ph.speedKmh = max(0.0, game.ph.speedKmh - 3.6 * 30.0 * brake * 0.003)
             game.ph.packetId += 1
-            game.maps["physics"].seek(0)
-            game.maps["physics"].write(bytes(game.ph))
+            if drawing:
+                game.gr.carCoordinates[0] += game.ph.speedKmh / 3.6 * 0.003
+            game.flush()
             time.sleep(0.003)
 
     th = threading.Thread(target=physics_thread, daemon=True)
     th.start()
-    be = RecordingBackend()
     try:
+        yield
+    finally:
+        stop.set()
+        th.join()
+
+
+def test_step_runs_at_fixed_rate_and_reports_stats(game):
+    be = RecordingBackend()
+    game.ph.speedKmh = 36.0
+    with running(game, be):
         with ACSession(game.reader(), be, rate_hz=50.0, watchdog_s=0) as s:
             t0 = time.perf_counter()
             for _ in range(25):
                 tel = s.step(0.1, 0.5, 0.0)
             el = time.perf_counter() - t0
             summ = s.stats.summary()
-    finally:
-        stop.set()
-        th.join()
     assert tel.packet_id > 1000
     assert 0.40 <= el <= 0.75                          # 25 steps at 50 Hz ~ 0.5 s
     assert summ["steps"] == 25 and summ["timeouts"] == 0
     assert 40.0 < summ["rate_hz"] < 60.0
     assert summ["physics_packets_per_step"] >= 1.0
-    # close(): fail-safe brake first, then release (neutral)
-    assert be.calls[-2] == (0.0, 0.0, 1.0) and be.calls[-1] == (0.0, 0.0, 0.0)
+
+
+def test_close_brakes_to_a_standstill_then_releases(game):
+    be = RecordingBackend()
+    game.ph.speedKmh = 36.0
+    with running(game, be):
+        s = ACSession(game.reader(), be, rate_hz=50.0, watchdog_s=0)
+        s.step(0.1, 0.5, 0.0)
+        s.close()
+        assert game.ph.speedKmh / 3.6 < 0.4                # standing when the controls are given back
+    assert be.calls[-2] == (0.0, 0.0, 1.0) and be.last == (0.0, 0.0, 0.0)
+
+
+def test_close_in_a_frozen_game_brakes_for_a_limited_time(game, monkeypatch):
+    monkeypatch.setattr("mv.ac.bridge.session.STOP_LIMIT_S", 0.3, raising=False)
+    be = RecordingBackend()                                # the last data says 180 km/h, for ever
+    t0 = time.perf_counter()
+    ACSession(game.reader(), be, rate_hz=50.0, watchdog_s=0).close()
+    assert 0.3 <= time.perf_counter() - t0 < 1.0
+    assert set(be.calls[:-1]) == {(0.0, 0.0, 1.0)} and be.last == (0.0, 0.0, 0.0)
+    t0 = time.perf_counter()
+    ACSession(game.reader(), NullBackend(), watchdog_s=0).close()
+    assert time.perf_counter() - t0 < 0.2                  # dry run: nothing to stop
+
+
+def test_old_position_with_new_physics_applies_failsafe(game):
+    be = RecordingBackend()
+    with running(game, be, drawing=False):                 # physics packets keep coming, the position does not move
+        s = ACSession(game.reader(), be, rate_hz=50.0, watchdog_s=0)
+        with pytest.raises(ACTimeoutError, match="position"):
+            for _ in range(25):
+                s.step(0.1, 0.5, 0.0)
+    assert be.last == (0.0, 0.0, 1.0) and s.stats.steps <= 15       # 0.25 s = 13 steps
+    s.close(release=False)
 
 
 def test_timeout_applies_failsafe(game):

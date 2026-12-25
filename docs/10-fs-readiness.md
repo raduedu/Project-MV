@@ -88,7 +88,7 @@ car was never more than 1 m off the track.
     rate per track is probably below 17 %. To claim under 1 % takes **299** laps in a row without a failure.
 18. **Same simulator for training and testing.** It cannot show an error that is in the simulator itself.
 
-**E. Habits in our Assetto Corsa programs that must not be copied to a car**
+**E. Habits in our Assetto Corsa programs that must not be copied to a car** (19 and 20 fixed on 25 Dec, log WP95)
 
 19. **Driving on frozen data.** The race bot checks that a game state exists, not that it is new. With the game
     frozen it kept sending commands for 60 s, the last one full throttle.

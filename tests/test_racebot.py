@@ -231,6 +231,41 @@ def test_closed_loop_drives_the_game_car_around(car, monkeypatch):  # noqa: F811
     assert ad.env.s_total[0] > 400.0                            # ~ a lap of the 754 m circle and more
 
 
+@pytest.mark.parametrize("frozen_s", [1.0, 60.0], ids=["hiccup", "frozen for good"])
+def test_no_new_data_means_brake(car, monkeypatch, frozen_s):  # noqa: F811
+    """From t = 5 s the app's memory keeps its last state.  The bot must not drive on it: brake after 0.25 s, drive
+    on if the data comes back, give the car back after 10 s if not."""
+    import mv.ac.racebot as rb
+    from mv.control.scripted import ScriptedDriver
+    clock, sent = _Clock(), []
+    monkeypatch.setattr(rb.time, "perf_counter", clock.perf_counter)
+    monkeypatch.setattr(rb.time, "sleep", clock.sleep)
+
+    class Game(_FakeGame):
+        def read(self):
+            if not 5.0 <= clock.now < 5.0 + frozen_s:
+                self.last = super().read()
+            return self.last
+
+        def drive(self, *cmd):
+            super().drive(*cmd)
+            sent.append((clock.now, cmd))
+
+        def release(self):
+            sent.append((clock.now, "released"))
+
+    track = circle_track(120.0, 6.0)
+    ad = RaceBotAdapter(car, track, EnvConfig(), view_m=120.0)
+    game = Game(car, track, clock)
+    reason = rb.race(game, ScriptedDriver(ad.env), ad, car, max_time_s=20.0, printer=lambda _: None)
+    frozen = [(t, cmd) for t, cmd in sent if 5.0 <= t < 5.0 + min(frozen_s, 9.5)]
+    assert frozen[0][0] < 5.35 and {cmd for _, cmd in frozen} == {(0.0, 0.0, 1.0)}
+    if frozen_s < 10.0:
+        assert reason == "time" and float(game.sim.vx[0]) > 10.0 and ad.env.lat[0].abs() < 5.0       # racing again
+    else:
+        assert "no new data" in reason and sent[-1][1] == "released" and 14.9 < sent[-1][0] < 15.2
+
+
 def test_race_session_for_the_owner():
     text = build_race_ini("[CAR_0]\nDRIVER_NAME=Owner\n", "ks_porsche_911_gt3_rs", "white", "ks_nordschleife",
                           "nordschleife", ghost_car=True, ghost_skin="red", race_laps=3, ghost_name="MV Race Bot")
