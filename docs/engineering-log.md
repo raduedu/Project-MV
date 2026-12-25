@@ -3661,7 +3661,7 @@ road), but worse for the 911 (52 % instead of 29 %). So it stays; the right answ
 | FS car, grip 0.9 | 1 | **0** |
 | FS car, grip 0.765 | 0 | **0** |
 | Healthy laps at 0.9 | +1.29 %, no false alarm | +1.23 %, no false alarm; 0 cars off the track (8 without supervisor) |
-| 911, grip 1.0, new random circuits (112 cars) | not tested | **3**: two drivers reacting 0.3 s late, one steering the wrong way, up to 11.9 m outside |
+| 911, grip 1.0, new random circuits (112 cars; without supervisor 108 leave the track) | not tested | **3**: two drivers reacting 0.3 s late, one steering the wrong way, up to 11.9 m outside |
 
 Before the review I had also tested wrong assumptions (FS car, grip 0.9): delay believed 13 ms too long 0 of 280, 13 ms too short 2, position noise of 5 cm 2, position noise of 10 cm and 13 ms too short 4 (worst 9.7 m).
 Healthy cars stayed on the track in the last two cases.
@@ -3714,3 +3714,24 @@ So with the dial seed 1 is no longer better than every control (bold in its row 
 **What it means.** 900 more updates changed nothing, and four of five ideas are lost in the noise: this recipe has reached its plateau. More hours will not make the 911 faster. What did: averaging
 snapshots (WP78), symmetry (WP78) and telling the driver the right grip (WP90, 0.2-0.9 %), all without longer training.
 
+## WP98 — Track edges on the Formula Student car: no gain 🔴 (a useful negative result)
+
+**Objective.** The edges helped the 911 a little (WP97). Do they help the FS car, whose tracks are much narrower?
+
+**Approach.** Four runs from `fs_v5_sym/best`, 450 updates each, two with `--edge-points 30` and two without. Judged: average of snapshots 270, 360 and 450 on 48 new FS tracks (24 of each generator) and the
+7 test circuits, grip 1.0 and 0.9, two laps. Same rule as WP97: both seeds must beat all controls.
+
+**Verification.** Lap time against `fs_v5_sym/best` (negative = faster); every driver finished all 55 tracks at both grips:
+
+| | FS tracks, 1.0 | FS segments, 1.0 | 7 circuits, 1.0 | FS tracks, 0.9 | FS segments, 0.9 | 7 circuits, 0.9 |
+|---|---|---|---|---|---|---|
+| Control, seed 1 | -0.46 % | -0.57 % | -0.11 % | -0.25 % | -0.36 % | +1.28 % |
+| Control, seed 2 | +0.04 % | -0.25 % | -0.12 % | -0.35 % | -0.44 % | +0.02 % |
+| Edges, seed 1 | -0.60 % | -0.59 % | -0.28 % | -0.35 % | -0.74 % | +0.35 % |
+| Edges, seed 2 | +0.13 % | -0.14 % | -0.25 % | -0.11 % | -0.05 % | +0.04 % |
+
+**The rule is not met.** Mean on the FS tracks -0.23 % with edges, -0.21 % without. After seed 1 alone I would have reported a gain on every set at grip 1.0.
+
+**Why, probably.** The FS driver already gets the width of the track ahead along the centre line; on tracks of nearly constant width two edges add nothing new. Not tested.
+
+**What it means.** The FS car is on its plateau too: 450 more updates bring about 0.2-0.4 %, no matter how. What it lacks for the real car is not lap time (see `docs/10-fs-readiness.md`).

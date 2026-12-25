@@ -708,3 +708,13 @@ supersedes it — do not edit history.*
 * **Open.** The meter compares with our own car model. In Assetto Corsa and on a real car the model is less exact, so part of its error will be read as grip.
 * **What would change it.** A recorded drive on which the measured grip jumps around or is clearly wrong; then the lap-by-lap rule of WP90 is the fallback, since it needs no model.
 
+### D-057 — Track edges stay an option for the fast road and GT cars, not for the FS car; no conclusion from a single run any more
+
+* **Context.** Five training options and one long run were judged on the 911 (WP97), the track edges also on the FS car (WP98).
+* **Decision.** (1) New 911-type trainings use `--edge-points 30`; the best driver so far is the average of `ab_edge_s2`. (2) FS trainings keep the old inputs. (3) `--lam 0.98`, `--steer-noise-v0`,
+  `--history` and `--tell-grip` stay off. (4) An option is judged with at least two seeds for it and two without; a difference below 0.5 % from one run each is not a result.
+  (5) No more long runs of this recipe: 450 updates reach the plateau.
+* **Why.** Runs that differ only in the seed lie up to 0.3 % (911) and 0.5 % (FS car) apart, as much as the options change. On the FS car the first edge run looked like a win on every set at
+  normal grip, and the second one took it back.
+* **What would change it.** An idea that promises more than 1 %, or a car whose sensors see the track edges but not the centre line: then the edges are needed for another reason than lap time.
+
