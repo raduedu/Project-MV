@@ -45,7 +45,9 @@ Limits
   (1500 faults of the five kinds it was built for).  With 23 % less, 59 of 226 were; with a grip meter 2 of 278.
 * Faults whose commands look healthy are the hardest: with a driver that steers the wrong way or reacts 0.3 s late,
   up to 3 of 80 cars left the road by up to 0.7 m (log WP91).
-* Tried in simulation only, with the exact position and speed of the car and the whole map known.
+* Commands that act late must be looked ahead of: 80 ms late and with noisy sensors 120 of 259 cars left the road,
+  1 of 280 with the delay predictor (log WP92).
+* Tried in simulation only, with the exact position of the car and the whole map known.
 * One check takes about 0.16 s for one car, far too slow for 50 checks per second.
 """
 
@@ -68,23 +70,22 @@ W_LAT = 3.0                             # how fast the rescue moves to its offse
 K_YAW = 16.0                            # how hard it damps the car's rotation (1/s): prevents spins
 PREVIEW_S = 0.2                         # steer for the bend this far ahead (steering and car react late)
 STUCK_S = (0.09, 0.19)                  # alarm: same steering for this long; same pedal for this long of supervisor control
-SURE = 0.94                             # with a grip meter: plan with at most this share of the measured grip
+SURE = 0.94                             # with a measured grip: plan with at most this share of the measured grip
 JUMP = 0.8                              # alarm: steering jump between two commands (full lock to full lock = 2)
 
 
 class Supervisor:
     def __init__(self, env, reserve: float = 0.15, edge_m: float = 0.3, slip_k: float = 1.0,
-                 view_m: float = 1e6, hold_s=HOLD_S, meter=None):
+                 view_m: float = 1e6, hold_s=HOLD_S):
         """``env``: a :class:`mv.envs.racing_env.RacingEnv`; only the car file, the map and the car's measured
         state are read.  ``reserve``: share of the car file's grip that is not counted on.  ``edge_m``: how
         far the body may hang over the edge in a rescue (racing drivers touch the edge all the time).
         ``slip_k``: how far the rear may slide in a rescue, 1 = the slip angle of most grip.
-        ``view_m``: the rescue must end within this distance (the mapped or visible road).
-        ``meter``: a :class:`mv.control.grip.GripMeter`; on a slippery road the rescue is then planned with less."""
+        ``view_m``: the rescue must end within this distance (the mapped or visible road)."""
         vp = env.vp
         c, aero, brakes, front, rear = vp.chassis, vp.aero, vp.brakes, vp.tire_front, vp.tire_rear
         self.env, self.road = env, env.tracks
-        self.edge_m, self.slip_k, self.view_m, self.meter = edge_m, slip_k, view_m, meter
+        self.edge_m, self.slip_k, self.view_m = edge_m, slip_k, view_m
         self.most = self.grip = torch.full((env.n,), 1.0 - reserve, device=env.device)     # one value per car
         self.m, self.iz, self.a, self.b, self.wheelbase = c.mass_kg, c.yaw_inertia_kgm2, c.a, c.b, c.wheelbase_m
         self.half_width = 0.5 * c.width_m
@@ -116,19 +117,17 @@ class Supervisor:
         self.last = torch.full((env.n, 2), math.nan, device=dev)
         self.stuck_s = torch.zeros(env.n, 2, device=dev)
         self.stop = torch.zeros(env.n, dtype=torch.bool, device=dev)
-        self.sent = None
 
     @torch.no_grad()
-    def filter(self, action: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def filter(self, action: torch.Tensor, grip: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """The command to send to the car, and for which cars the supervisor took over.
 
-        ``action``: the driver's (steering, pedal) in [-1, 1], one row per car."""
+        ``action``: the driver's (steering, pedal) in [-1, 1], one row per car.
+        ``grip``: the grip measured by a :class:`mv.control.grip.GripMeter`, so that a rescue on a slippery road is
+        planned with less.  With late commands call this inside ``with predictor.ahead(env):`` (delay predictor)."""
         env, sim = self.env, self.env.sim
-        if self.meter:
-            if self.sent is not None:                             # what acted since the last call
-                steer = env.steer_cmd if env.cfg.steer_filter_s > 0 else self.sent[:, 0]
-                self.meter.acted(steer, self.sent[:, 1].clamp(min=0), (-self.sent[:, 1]).clamp(min=0), env.cfg.control_dt)
-            self.grip = torch.minimum(self.most, SURE * self.meter.look(sim))        # never more than without a meter
+        if grip is not None:
+            self.grip = torch.minimum(self.most, SURE * grip)                        # never more than without a meter
         now, off_after, off_now, rescue = self.check(
             torch.nan_to_num(action).clamp(-1, 1), env.tid, env.idx, env.along, env.lat, env.head_err, sim.vx, sim.vy, sim.r,
             sim.steer, sim.thr, sim.brk, sim.ax, sim.ay, env.steer_cmd)
@@ -139,8 +138,7 @@ class Supervisor:
         ok = ok & ~self.stop
         rescue = rescue[torch.arange(len(ok)), off_now.argmin(1)]
         rescue[:, 1] = torch.where(self.stop & (sim.vx < 2.0), -1.0, rescue[:, 1])      # the end of a safe stop: hold the brake
-        self.sent = torch.where(ok[:, None], action, rescue)
-        return self.sent, ~ok
+        return torch.where(ok[:, None], action, rescue), ~ok
 
     def _driver_is_mad(self, action, took_over):
         """Signs that a healthy network never shows.  One sign ends the run: the supervisor stops the car for good.

@@ -48,25 +48,28 @@ class GripMeter:
         # start with a weak belief in the car file: any real evidence outweighs it
         self.error = 1e-3 * ((self.bank - 1.0) / STEP).pow(2).repeat(self.n, 1)
         self.grip = torch.ones(self.n, device=dev)
-        self.was, self.commands = None, []
+        self.driven = None                           # physics steps since the copies were last set to the measured car
 
     def acted(self, steer: torch.Tensor, throttle: torch.Tensor, brake: torch.Tensor, held_s: float) -> None:
         """A command that acted on the car for ``held_s`` seconds (as the car got it, see ``DelayPredictor.sent``)."""
-        self.commands.extend([(steer, throttle, brake)] * round(held_s / self.copies.dt))
+        if self.driven is not None:
+            command = [x.repeat_interleave(self.k) for x in (steer, throttle, brake)]
+            self.held_s += held_s                    # a game's ticks are not whole physics steps: the rest counts next time
+            while self.driven + 0.5 < self.held_s / self.copies.dt:
+                self.copies.step(*command)
+                self.driven += 1
 
     def look(self, measured: VehicleSim) -> torch.Tensor:
         """Compare with the measured car (once per window) and return the grip."""
-        if self.was is None or len(self.commands) >= self.steps:
-            if self.was is not None:
+        if self.driven is None or self.driven >= self.steps:
+            if self.driven is not None:
                 self._compare(measured)
-            self.was, self.commands = {name: getattr(measured, name).clone() for name in _CAR_STATE}, []
+            for name in _CAR_STATE:
+                setattr(self.copies, name, getattr(measured, name).repeat_interleave(self.k, 0))
+            self.driven, self.held_s = 0, 0.0
         return self.grip
 
     def _compare(self, measured: VehicleSim) -> None:
-        for name, value in self.was.items():
-            setattr(self.copies, name, value.repeat_interleave(self.k, 0))
-        for command in self.commands:
-            self.copies.step(*(x.repeat_interleave(self.k) for x in command))
         miss = sum(((getattr(self.copies, name).view(self.n, self.k) - getattr(measured, name)[:, None]) / unit).pow(2)
                    for name, unit in SCALE.items())
         self.error = self.error * 0.5 ** (WINDOW_S / HALF_LIFE_S) + miss.clamp(max=100.0)     # a jolt must not count for ever

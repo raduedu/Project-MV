@@ -383,7 +383,7 @@ fast — so the simulator can be tuned to the game (engineering log WP19):
 
 In `--dry-run` nothing is sent to the car: you drive, the script records (and
 prints what the rule-based driver *would* do, which doubles as the dry-run
-check).
+check). Add `--bold 1.04` to also see the measured grip (`grip 0.9xx`, log WP93).
 
 ## Viewing laps in the game (MV Viewer, engineering log WP32)
 

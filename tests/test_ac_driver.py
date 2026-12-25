@@ -105,3 +105,21 @@ def test_actuator_model_matches_simulator():
         assert steer == pytest.approx(float(sim.steer[0]) / sim.steer_max, abs=1e-4)
         assert thr == pytest.approx(float(sim.thr[0]), abs=1e-4)
         assert brk == pytest.approx(float(sim.brk[0]), abs=1e-4)
+
+
+def test_adapter_measures_the_grip_of_the_game_and_tells_the_driver():
+    vp = load_vehicle(next(p for p in CARS if "gt3" in p.stem))
+    track = random_tracks(1, seed=21, cfg="mixed")[0]
+    game = RacingEnv(vp, TrackBatch([track]), 1, eval_config(), device="cpu")
+    game.fixed_start = (0, 20.0)
+    game.reset(torch.arange(1))
+    game.sim.grip[:] = 0.92
+    adapter = ObservationAdapter(vp, track, bold=1.04)
+    driver, obs = ScriptedDriver(game), game.observe()
+    for _ in range(350):                                      # 14 s
+        obs, _, term, trunc, _ = game.step(driver.act(obs)[0])
+        assert not (term | trunc).any()
+        adapter.update(fake_telemetry(game))
+    # telemetry shows the pedals 25 times per second, not how they moved in between: that costs about 0.01
+    assert float(adapter.meter.grip) == pytest.approx(0.92, abs=0.02)
+    assert float(adapter.env.desc_factor[0, 2]) == pytest.approx(1.04 * float(adapter.meter.grip))

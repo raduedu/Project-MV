@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from mv.control.predictor import DelayPredictor
 from mv.control.scripted import ScriptedDriver
 from mv.control.supervisor import Supervisor
 from mv.envs.racing_env import EnvConfig, RacingEnv
@@ -98,12 +99,21 @@ def test_a_rescue_that_slides_too_far_does_not_count():
 
 
 @pytest.mark.parametrize("measured, planned", [(0.7, 0.94 * 0.7), (1.1, 0.85)])
-def test_a_grip_meter_can_only_make_the_supervisor_more_careful(measured, planned):
-    class Meter:
-        acted = staticmethod(lambda *command: None)
-        look = staticmethod(lambda car: torch.tensor([measured]))
-
-    env = one_car(10.0)[0]
-    supervisor = Supervisor(env, meter=Meter())
-    supervisor.filter(torch.zeros(1, 2))
+def test_a_measured_grip_can_only_make_the_supervisor_more_careful(measured, planned):
+    supervisor = one_car(10.0)[1]
+    supervisor.filter(torch.zeros(1, 2), grip=torch.tensor([measured]))
     assert supervisor.grip.tolist() == pytest.approx([planned])
+
+
+def test_with_late_commands_the_supervisor_judges_the_car_that_the_command_will_meet():
+    # 20 m/s, full throttle and 0.16 s of straight-on commands still on their way: the car will be 3 m further
+    env, supervisor = one_car(20.0)
+    predictor = DelayPredictor(env, 0.16)
+    place = lambda: torch.stack([env.sim.x, env.sim.y]).clone()
+    here, where = place(), []
+    supervisor.check = lambda action, tid, idx, along, lat, head, vx, *rest: (
+        where.append(place()), (torch.zeros(1), torch.zeros(1, 15), torch.zeros(1, 15), torch.zeros(1, 15, 2)))[1]
+    with predictor.ahead(env):
+        supervisor.filter(torch.zeros(1, 2))
+    assert float((where[0] - here).norm()) == pytest.approx(3.2, abs=0.2)      # judged 0.16 s ahead
+    assert torch.equal(place(), here)                                          # then put back

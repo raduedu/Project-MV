@@ -34,6 +34,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from mv.control.grip import GripMeter
 from mv.envs.racing_env import EnvConfig, RacingEnv
 from mv.rl.evaluate import eval_config
 from mv.track.track import Track, TrackBatch
@@ -46,7 +47,8 @@ class ObservationAdapter:
     """Builds training-identical observations from live telemetry."""
 
     def __init__(self, vp: VehicleParams, track: Track, cfg: EnvConfig | None = None,
-                 accel_filter_s: float = 0.06, blind: bool = False):
+                 accel_filter_s: float = 0.06, blind: bool = False, bold: float | None = None):
+        """``bold``: measure the grip while driving and tell the driver ``bold`` times that (1.04, decision D-056)."""
         self.cfg = eval_config(cfg)
         self.env = RacingEnv(vp, TrackBatch([track], ds=track.ds), 1, self.cfg, device="cpu")
         self.env.fixed_start = (0, 0.0)
@@ -56,6 +58,11 @@ class ObservationAdapter:
         self._located = False
         self._xy = torch.as_tensor(track.xy, dtype=torch.float32)
         self._last_time: float | None = None
+        self.bold = bold
+        self.meter = GripMeter(self.env) if bold else None
+        if self.meter:                 # telemetry shows what the car received: no extra lag (as in mv/sysid/replay.py)
+            self.meter.copies.k_thr = self.meter.copies.k_brk = 1.0
+            self.meter.copies.steer_rate = 1e3
 
     @property
     def num_obs(self) -> int:
@@ -72,6 +79,7 @@ class ObservationAdapter:
     def update(self, tel, prev_action: tuple[float, float] = (0.0, 0.0)) -> torch.Tensor:
         """Copy telemetry into the shadow car and return the observation, shape (1, num_obs)."""
         env, sim = self.env, self.env.sim
+        before = torch.cat([sim.steer / sim.steer_max, sim.thr, sim.brk])
         x, y = float(tel.position[0]), float(tel.position[1])
         sim.x[0], sim.y[0], sim.yaw[0] = x, y, float(tel.yaw)
         sim.vx[0], sim.vy[0] = float(tel.velocity_local[0]), float(tel.velocity_local[1])
@@ -119,6 +127,13 @@ class ObservationAdapter:
             env.reset_history(torch.arange(1))
         else:
             env.push_history()
+        if self.meter:
+            if fresh or dt > 0.1:                        # just started, moved or paused: nothing to compare with
+                self.meter.driven = None
+            # pedals and steering move between two measurements: the middle is what acted
+            acted = 0.5 * (before + torch.cat([sim.steer / sim.steer_max, sim.thr, sim.brk]))
+            self.meter.acted(*acted.split(1), dt)
+            env.desc_factor[0, 2] = self.bold * self.meter.look(sim)[0]
         return env.observe()
 
     # handy read-outs for diagnostics
@@ -246,7 +261,8 @@ def drive(raw_env, driver, adapter: ObservationAdapter, vp: VehicleParams, laps:
                 next_log += log_every_s
                 printer(f"t={ticks * dt:6.1f}s  pos={adapter.track_position_m:7.1f} m  lat={adapter.lateral_offset:+5.2f} m  "
                         f"head={math.degrees(adapter.heading_error):+5.1f} deg  v={tel.speed * 3.6:5.1f} km/h  "
-                        f"-> steer {action[0]:+.2f} pedal {action[1]:+.2f}")
+                        f"-> steer {action[0]:+.2f} pedal {action[1]:+.2f}"
+                        + (f"  grip {float(adapter.meter.grip):.3f}" if adapter.meter else ""))
             if tel.lap_count > lap0 + len(lap_times):
                 lap_times.append(float(tel.lap_time_last))
                 printer(f"lap {len(lap_times)}: {tel.lap_time_last:.3f} s")

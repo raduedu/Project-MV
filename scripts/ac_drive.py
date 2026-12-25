@@ -63,6 +63,9 @@ def main() -> None:
     ap.add_argument("--max-time", type=float, default=900.0)
     ap.add_argument("--dry-run", action="store_true", help="send no controls; just show what the driver would do")
     ap.add_argument("--blind", action="store_true", help="short track preview (first-lap mode)")
+    ap.add_argument("--bold", type=float, default=None, metavar="K",
+                    help="measure the grip while driving and tell the driver K times that (1.04 is best in our simulator, "
+                         "log WP90; not tried in the game yet). With --dry-run it only shows the measured grip")
     ap.add_argument("--backend", default="csp", help="csp (default), vjoy or vgamepad")
     ap.add_argument("--record", type=Path, default=None,
                     help="save telemetry + inputs to this .npz for system identification (scripts/sysid_fit.py). "
@@ -74,7 +77,7 @@ def main() -> None:
     name, _, layout = args.track.partition(":")
     track = import_ac_track(find_ac_root(args.ac_root), name, layout or None)
     cfg = env_config_for(args.policy)
-    adapter = ObservationAdapter(vp, track, cfg, blind=args.blind)
+    adapter = ObservationAdapter(vp, track, cfg, blind=args.blind, bold=args.bold)
     if args.scripted:
         driver = ScriptedDriver(adapter.env)
     else:

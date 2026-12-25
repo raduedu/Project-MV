@@ -3515,3 +3515,61 @@ At 0.765 the meter still ended at 0.80; it now goes down to 0.60.
 **So it does not go on the real car.** On that car it would also need an independent emergency brake.
 
 **Next steps.** (1) Sensor noise and late commands, together with the delay predictor (WP89). (2) A rescue that starts earlier when the driver repeatedly needs one. (3) Compiled code.
+
+## WP92 — Supervisor, delay predictor and grip meter together: commands 80 ms late and noisy sensors ✅ (in simulation)
+
+**Objective.** WP91 tested the supervisor on a perfect car: commands acted at once, speeds were exact. On a real car both are untrue. Does it still catch a broken driver?
+
+**Approach.** *What others do:* both [Liniger et al.](https://arxiv.org/abs/1711.07300) and the TUM team ([2606.27914](https://arxiv.org/abs/2606.27914)) simulate the car through the delay first and
+plan from that future state. The supervisor has to do the same: its command meets the car of 80 ms later (1.6 m further at 20 m/s), not the car that was measured.
+So driver and supervisor now both work inside `with predictor.ahead(env):` (`mv/control/predictor.py`), and the supervisor is told the measured grip.
+
+**Verification.** Same test as the own check in WP91 (`fs_v4_circuits/best`, 40 new FS tracks, 280 cars, seven faults), plus 80 ms delay and noise at every measurement (speed 0.05 m/s, side slip 0.2 deg,
+yaw rate 0.2 deg/s). Cars that left the track after the fault; in brackets the cars that were outside *before* it, with a healthy driver:
+
+| Real grip | No supervisor | Supervisor that does not know of the delay | Looking ahead, with measured grip |
+|---|---|---|---|
+| 0.9 | 257 of 271 (9) | 120 of 259 (21) | **1 of 280 (0)** |
+| 0.765 | 241 of 249 (31) | 121 of 205 (75) | **0 of 280 (0)** |
+
+A supervisor that does not look ahead is dangerous by itself: it throws healthy cars off the track (21 instead of 9, 75 instead of 31). Its rescue comes too late and is planned for another place.
+
+Healthy laps: +1.18 % at grip 1.0 (29 tracks that could be compared), +1.29 % at 0.9 (24 tracks); no false alarm; nobody off the track (3 and 5 without supervisor).
+The one car lost had a driver reacting 0.3 s late (0.7 m outside), the same weak point as in WP91.
+
+**Problems & resolutions.**
+* *Two parts must not both measure the grip.* In the first version the supervisor owned a grip meter. Inside `ahead()` it would have compared the copies with the *predicted* car, so with our own guess.
+  Now only the predictor measures, and the supervisor is told the value (`supervisor.filter(action, grip)`): less code, and the mistake cannot be made.
+* *My first test of `ahead()` failed* (0.13 m instead of 3.2 m): it measured only along x, but the start straight points elsewhere. The code was right, the test wrong.
+
+**Limits.** The delay was known exactly and constant, the position exact, the map known. Computing time was not counted: one supervisor check (156 ms) and one prediction (about 30 ms) are
+together more than twice the delay that was simulated. So the *idea* works with late commands; the *program* is still too slow to run on a car.
+
+**Next steps.** A wrong or changing delay; position errors; then compiled code.
+
+## WP93 — The grip meter is connected to the Assetto Corsa driver (off by default) 🟡 (tested with a stand-in game, not in the game)
+
+**Objective.** Let the owner see in the real game whether the measured grip makes sense, without any risk, and use it if it does.
+
+**Approach.** `scripts/ac_drive.py --bold 1.04`: `mv/ac/driver.py` feeds the telemetry to the grip meter and tells the driver 1.04 x the measured grip. With `--dry-run` nothing is sent to the
+game: the owner drives and reads the grip in the printed lines. As in our replay tool (WP19), the pedals in the telemetry are what the car really received, so the
+simulated copies get no extra pedal lag.
+
+**Verification.** A simulated car plays the game (as in the other tests of this adapter), 25 measurements per second, one circuit, a GT3 car:
+
+| Real grip | Mean error | Worst moment |
+|---|---|---|
+| 0.85 | +0.011 | 0.020 |
+| 0.92 | +0.011 | 0.067 |
+| 1.05 | +0.011 | 0.052 |
+
+**Problems & resolutions.**
+* *Work in lumps.* The meter did all its simulating once per 0.2 s: a long pause in one of five decisions. The copies now drive along at every decision. Same numbers, less code. Cost on the fully
+  loaded laptop: 18 ms per decision with the meter, 4.5 ms without; 40 ms are available.
+* *Error of 0.011, more than the 0.004 of WP90.* First guess: accelerations smoothed twice; that explains only 0.003. The cause is the sampling: between two measurements we do not see how pedals and
+  steering moved. Counting the new value instead of the middle flips the error to -0.009 to -0.013. The middle stays; 0.01 is small next to a factor of 1.04.
+
+**Limits.** The stand-in is our own car model. The real game has another tyre model, so the measured grip may be offset or may differ between slow and fast corners. That is what the first drive must show.
+
+**Next steps.** The owner drives a few laps with `--dry-run --bold 1.04 --record`. A usable result: the grip settles within about 10 s and then moves by less than about 0.03.
+
