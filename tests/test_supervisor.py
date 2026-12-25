@@ -185,3 +185,28 @@ def test_a_car_that_rolls_backwards_is_braked():
     env.sim.vx[:] = -5.0
     command, over = supervisor.filter(torch.tensor([[0.0, 0.2]]))
     assert over and float(command[0, 1]) == -1.0
+
+
+def test_ending_the_check_early_changes_no_decision():
+    # the same broken drivers twice: checked to the end, and only until the decision is certain
+    def run(early):
+        n = 24
+        env = RacingEnv(load_vehicle(CAR), TrackBatch(random_tracks(n, 77, "fs"), ds=1.0), n,
+                        replace(eval_config(EnvConfig(), max_time_s=60.0), control_dt=0.02, substeps=3), device="cpu", seed=0)
+        env.fixed_start = (0, 14.0)
+        env.reset(torch.arange(n))
+        supervisor, noise, steps, seen = Supervisor(env), torch.Generator().manual_seed(4), [0], []
+        if not early:
+            supervisor._decided = lambda *_: False
+        advance = supervisor.advance
+        supervisor.advance = lambda *x: (steps.__setitem__(0, steps[0] + 1), advance(*x))[1]
+        wish = torch.zeros(n, 2)
+        for _ in range(60):
+            wish = (wish + 0.15 * torch.randn(n, 2, generator=noise)).clamp(-1, 1)
+            command, over = supervisor.filter(wish)
+            seen.append(torch.cat([command, over[:, None].float()], 1))
+            env.step(command)
+        return torch.stack(seen), steps[0]
+
+    (short, few), (full, many) = run(True), run(False)
+    assert torch.equal(short, full) and few < 0.9 * many and 0.05 < float(full[:, :, 2].mean()) < 0.95

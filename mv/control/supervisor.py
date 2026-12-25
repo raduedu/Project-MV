@@ -191,21 +191,30 @@ class Supervisor:
                                                        held if i < self.n_hold else nobody, (d_steer, d_thr, d_brk), dt)
             if i == 0:
                 first = torch.stack([command[0] / self.steer_max, -command[1]], 1).view(n, 2, k, 2)[:, 1]
-            # one good rescue per car is enough; looking at every 8th step keeps the check itself cheap
-            if i % 8 == 7 and (self._cost(state, worst, slip, slip_now, s0, grip).view(n, 2, k)[:, 0].amin(1) <= now.clamp(min=self.edge_m)).all():
+            # looking at every 8th step keeps the look itself cheap
+            if i % 8 == 7 and self._decided(*self._cost(state, worst, slip, slip_now, s0, grip), state[3] <= 0.3, now.clamp(min=self.edge_m)):
                 break
-        worst = self._cost(state, worst, slip, slip_now, s0, grip).view(n, 2, k)
-        return now, worst[:, 0], worst[:, 1], first
+        cost = self._cost(state, worst, slip, slip_now, s0, grip)[0].view(n, 2, k)
+        return now, cost[:, 0], cost[:, 1], first
+
+    def _decided(self, cost, least, stands, limit):
+        """True when simulating further cannot change any car's decision.  ``least``: what a rescue costs at the very least."""
+        cost, least, stands = (x.view(len(limit), 2, -1) for x in (cost, least, stands))
+        good = cost[:, 0].amin(1) <= limit                                 # the command may pass
+        lost = least[:, 0].amin(1) > limit                                 # it may not, whatever comes
+        best = torch.where(stands, cost, math.inf)[:, 1].amin(1)           # the best finished rescue from now ...
+        found = best <= torch.where(stands, math.inf, least)[:, 1].amin(1)  # ... beats all unfinished ones
+        return bool((good & ~self.stop | (good | lost) & found).all())
 
     def _cost(self, state, worst, slip, slip_now, s0, grip):
-        """How bad each rescue is (m over the edge), with penalties that make it count as failed."""
+        """How bad each rescue is (m over the edge), with penalties that make it count as failed; and the part that can only grow."""
         too_far = (state[0] - s0 + state[3] ** 2 / (grip * 9.81) - self.view_m).clamp(min=0.0)   # not stopped in view
         sideways = 5.0 * (state[2].abs() > 1.2).float()                    # ended across the road: a spin, never a rescue
         # Do not believe in catching a big slide: 0.1 x the peak slip beyond the limit counts like 0.5 m off the road.
         # A car that slides more already must at least not slide further (else nothing would ever be allowed).
         slide = 5.0 * (slip - slip_now.clamp(min=self.slip_k)).clamp(min=0.0)
         moving = 5.0 * (state[3] > 0.3).float()                            # where a car that still rolls ends is unknown
-        return worst + too_far + sideways + slide + moving
+        return worst + too_far + sideways + slide + moving, worst + slide
 
     def advance(self, state, worst, slip, grip, place, offset, share, held, driver, dt):
         """One time step of every rescue; the rows in ``held`` still get the driver's command.

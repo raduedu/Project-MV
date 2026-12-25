@@ -31,17 +31,17 @@ driver never trains on them.
 | `--preset` | Track generator(s): `mixed` (default), `circuit`, `gp`, `complex`, `fs`, `fs_segments`; combine with `+` (repeat a name to weight it) | **Recommended: `complex+complex+gp`** — `complex` builds realistic circuits from sections: chicanes, esses, hairpins, layouts that fold back on themselves (engineering log WP31); `gp` adds long straights into slow corners. FS scale: `fs+fs_segments` |
 | `--val-preset` | Generator for the random validation tracks | Keep it fixed between runs you want to compare |
 | `--init-from` | Start from an existing driver's weights | For fine-tuning on new tracks or a similar car. Also works when the new observation has extra inputs at the end (e.g. `--history`) |
-| `--history N` | Memory: N past samples of the car state (0.12 s apart) | 8 ≈ the last second. Changes the observation size |
-| `--edge-points N` | Extra inputs: N points along each track edge over the next 6 s | 30, being tested (log WP85). Changes the observation size; old drivers stay valid |
-| `--steer-noise-v0 V` | Above V m/s the steering noise shrinks with 1/speed² | 28, being tested (log WP88) |
-| `--tell-grip` | Tells the driver the real grip of each episode instead of only the car's | Being tested (log WP88) |
+| `--history N` | Memory: N past samples of the car state (0.12 s apart) | 8 ≈ the last second; no gain in one run (log WP97). Changes the observation size |
+| `--edge-points N` | Extra inputs: N points along each track edge over the next 6 s | 30: finishes more circuits and 0.1-0.5 % faster (log WP97). Changes the observation size; old drivers stay valid. Needs both edges to be visible |
+| `--steer-noise-v0 V` | Above V m/s the steering noise shrinks with 1/speed² | leave off: no gain (log WP97) |
+| `--tell-grip` | Tells the driver the real grip of each episode instead of only the car's | Leave off: `--bold 1.04` when driving gives the same for free (log WP97) |
 | `--grip-range LOW HIGH` | Hidden tyre-grip variation per episode | Default 0.88 1.05 |
 | `--reset-noise X` / `--min-noise X` | Exploration noise at the start / its floor | For fine-tuning a converged driver: e.g. 0.1 / 0.06 |
 | `--final-noise X` | Lowers the exploration noise on a fixed schedule from `--reset-noise` to X over the run | Tried for lap time and rejected: 0.12 -> 0.03 crashed less in training but gave no faster laps (log WP78) |
 | `--target-kl X` | How much one update may change the driver (default 0.012) | 0.004 for continuing a good driver: it stops circling around its best point (log WP78) |
 | `--mean-bound X` | Keeps the wished pedal and steering within about X, so noise can still try a small lift at full throttle (default off) | leave off: no gain in two runs (log WP84) |
 | `--noise-beta X` | Memory of the exploration noise: 0 = new at every decision, 1 = also drifts slowly (default 0) | leave at 0: 1 destroyed the driver (log WP84) |
-| `--lam X` | How far ahead real rewards count before the critic's guess takes over (default 0.95: about 0.7 s) | 0.98 (1.6 s), being tested (log WP81) |
+| `--lam X` | How far ahead real rewards count before the critic's guess takes over (default 0.95: about 0.7 s) | leave at 0.95: 0.98 gave no gain in two runs (log WP97) |
 | `--symmetric` | The driver looks at every situation twice, once mirrored left-right, and averages the two answers (log WP78) | Any driver; an existing one can be continued with it |
 | `--vehicle a,b,c` | One driver for several cars | Fleet is split evenly between them |
 | `--hidden 1024,1024,512` | Network size (neurons per layer) | Default 512,256,128. Bigger = more capacity; 1.7 M parameters still drive in ~1 ms on the CPU (WP30) |

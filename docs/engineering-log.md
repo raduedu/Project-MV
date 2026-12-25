@@ -3657,6 +3657,7 @@ road), but worse for the 911 (52 % instead of 29 %). So it stays; the right answ
 
 | | Before the review | Now |
 |---|---|---|
+| FS car, grip 1.0 | not tested with delay | **0** |
 | FS car, grip 0.9 | 1 | **0** |
 | FS car, grip 0.765 | 0 | **0** |
 | Healthy laps at 0.9 | +1.29 %, no false alarm | +1.23 %, no false alarm; 0 cars off the track (8 without supervisor) |
@@ -3665,8 +3666,51 @@ road), but worse for the 911 (52 % instead of 29 %). So it stays; the right answ
 Before the review I had also tested wrong assumptions (FS car, grip 0.9): delay believed 13 ms too long 0 of 280, 13 ms too short 2, position noise of 5 cm 2, position noise of 10 cm and 13 ms too short 4 (worst 9.7 m).
 Healthy cars stayed on the track in the last two cases.
 
-**Limits.** (1) The 911 is not safe yet: at 60 m/s a fault of 0.1 s is 6 m. (2) Checking until standstill costs time when no rescue is good. Compiled, on a busy laptop: median 25 ms (21 before), but 1 % of decisions
-take longer than 58 ms. (3) A 911 above about 75 m/s on a road with 70 % grip cannot show a stop within 10 s, so the supervisor brakes it.
+**Limits.** (1) The 911 is not safe yet: at 60 m/s a fault of 0.1 s is 6 m. (2) Checking until standstill costs time. Compiled, on a busy laptop: median 25 ms (21 before), 1 % of decisions
+took longer than 58 ms. So the check now ends as soon as no unfinished rescue can still change the decision (branch and bound: how far a rescue gets over the edge can only grow). Every decision is identical
+(new test), 1 % take longer than 37 ms, the slowest 47 ms. Still too slow for 50 decisions per second. (3) A 911 above about 75 m/s on a road with 70 % grip cannot show a stop within 10 s, so the supervisor brakes it.
 
-**Next steps.** Drop hopeless rescues early (saves most of the 58 ms); the 911 cases; the same review for the training code.
+**Next steps.** The 911 cases; a quiet laptop or C++ for the last factor of two; the same review for the training code.
+
+## WP97 — Five training options and a long run, judged: only the track edges help, and training longer does not ✅
+
+**Objective.** Judge the experiments of WP81, WP85 and WP88 and decide what the next training uses. Rule set beforehand (WP84): an option counts only if **both** seeds beat **all** control runs
+on both circuit sets.
+
+**Approach.** Every run: 450 updates (about 1.5 h) from the same driver, only one thing changed. Judged: the average of snapshots 270, 360 and 450, 911 GT3 RS, 7 test circuits and 15 others,
+grip 1.0 and 0.92. Two or three runs that differ only in the random seed show how large pure luck is.
+
+**Verification.** Told grip 1.00, real grip 1.0:
+
+| Option | 7 circuits, per seed | 15 others, per seed (negative = faster) | Verdict |
+|---|---|---|---|
+| Control (nothing changed) | 817.09 / 818.74 / 816.19 s | -0.75 / -0.46 / -0.74 % | reference |
+| `--edge-points 30`: sees both track edges | **815.44 / 814.73 s** | **-0.77 / -1.16 %** | passes, seed 1 only just; finishes all circuits also at grip 0.92 |
+| `--lam 0.98`: real rewards count for longer | 815.90 / 818.83 s | -0.69 / -0.54 % | no gain |
+| `--steer-noise-v0 28`: calmer exploration at speed | 818.16 s | -0.60 % | no gain, second seed cancelled |
+| `--history 8`: memory of the last second | loses 1 circuit | -0.73 % | no gain |
+| `--tell-grip`: knows the real grip in training | 813.08 s | -1.14 % | no gain in a fair comparison, see below |
+| Edges, 900 more updates (`edge_long_v1`) | 814.84 s | -1.09 % | the same as after 450 |
+
+**As the driver should really be driven** (told 1.04 x measured grip, D-056), averages, 7 circuits / 15 others against the mean control:
+
+| | Grip 0.92 | Grip 1.0 | Grip 1.05 |
+|---|---|---|---|
+| Best control on that set | 833.81 s / -0.12 % | 813.73 s / -0.10 % | 802.52 s / -0.10 % |
+| Edges, seed 1 | 832.36 s / -0.13 % | 813.30 s / **-0.05 %** | **802.93 s / -0.07 %** |
+| Edges, seed 2 | **831.29 s / -0.55 %** | **812.06 s / -0.46 %** | **800.97 s / -0.43 %** |
+
+So with the dial seed 1 is no longer better than every control (bold in its row = worse than the best control). Both edge drivers finish 22 of 22 everywhere; one control loses a circuit at every grip.
+**Honest summary: the edges are worth 0.1-0.5 %, most likely more robust, not proven by our own strict rule.** The best driver we have is the average of `ab_edge_s2` (`runs/best_911`, local).
+
+**Does the driver really use the edges?** Yes: with those inputs fixed at their average it finishes only 3 of 15 circuits. That also means a car that cannot see the edges cannot use this driver.
+
+**Problems & resolutions.**
+* *`--tell-grip` looked like the winner* (813.08 s) and I had already planned a combined run. But it only learnt what the dial gives for free: a normal driver trains with a real grip that is on average 0.965 of
+  the number it is told, so it is told too little; 1 / 0.965 = 1.036. That also explains why the best dial is 1.04. With the dial, normal drivers are as fast, and the combined run was cancelled.
+* *Luck is as large as the effects.* Three identical control runs lie 2.5 s (0.3 %) apart. One run per option cannot show a gain below that; earlier single-run conclusions of this project deserve the same doubt.
+* *A saved `average.pt` is the mean of the last five snapshots,* not of the three judged here (815.0 against 814.7 s): small, but these are two drivers.
+
+**What it means.** 900 more updates changed nothing, and four of five ideas are lost in the noise: this recipe has reached its plateau. More hours will not make the 911 faster. What did: averaging
+snapshots (WP78), symmetry (WP78) and telling the driver the right grip (WP90, 0.2-0.9 %), all without longer training.
 
